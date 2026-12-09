@@ -15,7 +15,7 @@ In the first mode, it compiles the circuit in-process with Circom 2.2.2 and symb
 
 ## Usage
 
-**1. (One-off) Create and optimize a graph:**
+**1. (One-off) Create and optimize a graph** (BLS12-381 by default; see *Scalar field* below):
 ```shell
 cargo run --release -p circom-witness-graph-builder -- circuit.circom graph.bin
 ```
@@ -31,10 +31,49 @@ artifacts for faster loading, for example `--compression-level -5`.
 const BYTES: &[u8] = include_bytes!("../graph.bin");
 fn main() {
     let inputs: HashMap<String, Vec<U256>> = serde_json::from_str("{...}").unwrap();
-    let graph = witness::init_graph(BYTES).unwrap();
+    let graph = witness::init_graph_for::<witness::fields::Bls12_381>(BYTES).unwrap();
     let witness = witness::calculate_witness(inputs, &graph, None).unwrap();
 }
 ```
+
+**🔢 Scalar field**
+
+Graphs, nodes, and callbacks are generic over a `WitnessField` (`Graph<F>`, `Node<F>`,
+`BlackBoxFunction<F>`, ...). Each field has a Cargo feature, in both crates:
+
+| Feature     | Field                              | Default |
+|-------------|------------------------------------|---------|
+| `bls12-381` | BLS12-381 (Circom's `bls12381`)    | yes     |
+| `bn254`     | BN254 (Circom's `bn128`)           | no      |
+
+At least one must be enabled. Features are additive: one build can use both fields. The default
+build does not depend on `ark-bn254`. For BN254:
+
+```toml
+circom-witness-rs = { version = "...", features = ["bn254"] }                          # both fields
+circom-witness-rs = { version = "...", default-features = false, features = ["bn254"] } # BN254 only
+```
+
+```shell
+cargo run --release -p circom-witness-graph-builder --features bn254 -- --prime bn128 circuit.circom graph.bin
+```
+
+```rust
+use circom_witness_rs::{calculate_witness, fields::Bls12_381, init_graph_for};
+
+let graph = init_graph_for::<Bls12_381>(BYTES).unwrap();
+let witness = calculate_witness(inputs, &graph, None).unwrap();
+```
+
+`init_graph_for::<F>` loads graphs for any enabled field; `init_graph` is shorthand for
+`init_graph_for::<fields::Bn254>` and needs the `bn254` feature, as do `fields::Bn254` and the
+BN254 modulus `M`. Graph artifacts record their field, and loading one as another field fails;
+`graph_prime` reads that field from a graph. Unversioned v0.3.0-and-earlier graphs are BN254-only
+and need the `bn254` feature. The graph builder defaults to `bls12381`, unlike Circom itself; select
+BN254 with `--prime bn128` (or `CIRCOM_PRIME`/`GraphBuildOptions::prime`). Asking for a field whose
+feature is not enabled fails with an error naming the feature. Closures passed to callback
+constructors such as `NativeSubgraph::new` need typed parameters
+(`|inputs: &[Bn254], outputs: &mut [Bn254]|`) when the field cannot be inferred.
 
 **📦 Dynamic control flow and black-box functions**
 
@@ -43,7 +82,7 @@ Input-dependent control flow in Circom functions is handled automatically by the
 Black-box callbacks remain available as an explicit escape hatch or native acceleration hook. A Circom function is routed to a callback only when its name starts with `bbf`; callbacks return one field element.
 
 ```rust
-    let mut bbfs: HashMap<String, BlackBoxFunction> = HashMap::new();
+    let mut bbfs: HashMap<String, BlackBoxFunction<Fr>> = HashMap::new();
     // Instead of a closure, this can also be a function
     bbfs.insert("bbf_inv".to_string(), Arc::new(move |args: &[Fr]| -> Fr {
         // Circom code:
@@ -195,7 +234,7 @@ provenance hashes, and before/after measurements are kept together. The handlers
 argument-array boundaries and fall back to portable runtime IR for unsupported shapes:
 
 ```shell
-cargo run --release --example webauthn -- \
+cargo run --release --features bn254 --example webauthn -- \
   --graph target/webauthn/webauthn.graph \
   --reference target/webauthn/reference.wtns \
   --reference-only --iterations 10

@@ -12,7 +12,8 @@ A `NativeSubgraph` contains:
 - a diagnostic name;
 - input node IDs, in callback argument order;
 - output node IDs, in callback result order; and
-- an infallible or fallible Rust callback over BN254 `Fr` values.
+- an infallible or fallible Rust callback over the graph's field elements (`NativeSubgraph<F>`,
+  where `F` is a field enabled by the `bn254` or `bls12-381` feature).
 
 The library walks backwards from every output and stops at the declared inputs. Everything reached
 is covered by the replacement. Customization fails when:

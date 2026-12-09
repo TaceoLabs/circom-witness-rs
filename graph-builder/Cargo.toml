@@ -11,7 +11,7 @@ authors = [
 ]
 
 [dependencies]
-circom-witness-rs = { path = "..", version = "0.5.1" }
+circom-witness-rs = { path = "..", version = "0.5.1", default-features = false }
 circom-compiler = { package = "compiler", git = "https://github.com/iden3/circom.git", rev = "6f782d7313793b3dc18cc3b38d2335eead9f5d50" }
 circom-constraint-generation = { package = "constraint_generation", git = "https://github.com/iden3/circom.git", rev = "6f782d7313793b3dc18cc3b38d2335eead9f5d50" }
 circom-parser = { package = "parser", git = "https://github.com/iden3/circom.git", rev = "6f782d7313793b3dc18cc3b38d2335eead9f5d50" }
@@ -21,12 +21,16 @@ rand = "0.8"
 ruint = { version = "1.19", features = ["rand", "ark-ff-06"] }
 
 [dev-dependencies]
-ark-bn254 = { version = "0.6", features = ["std"] }
 ark-ff = { version = "0.6", features = ["std"] }
 serde_json = "1"
 
 [features]
+default = ["bls12-381"]
+# Field features forward to circom-witness-rs; at least one must be enabled.
+bn254 = ["circom-witness-rs/bn254"]
+bls12-381 = ["circom-witness-rs/bls12-381"]
 test-circomlib = []
+test-field = []
 test-semaphore = []
 test-world-id = []
 test-world-id-query = []
@@ -34,19 +38,24 @@ test-world-id-query = []
 [[test]]
 name = "circomlib_witness"
 path = "tests/circomlib_witness.rs"
-required-features = ["test-circomlib"]
+required-features = ["bn254", "test-circomlib"]
+
+[[test]]
+name = "field_witness"
+path = "tests/field_witness.rs"
+required-features = ["test-field"]
 
 [[test]]
 name = "semaphore_witness"
 path = "tests/semaphore_witness.rs"
-required-features = ["test-semaphore"]
+required-features = ["bn254", "test-semaphore"]
 
 [[test]]
 name = "world_id_witness"
 path = "tests/world_id_witness.rs"
-required-features = ["test-world-id"]
+required-features = ["bn254", "test-world-id"]
 
 [[test]]
 name = "world_id_query_witness"
 path = "tests/world_id_query_witness.rs"
-required-features = ["test-world-id-query"]
+required-features = ["bn254", "test-world-id-query"]

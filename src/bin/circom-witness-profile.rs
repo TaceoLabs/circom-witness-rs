@@ -5,9 +5,9 @@ use std::{
 };
 
 use circom_witness_rs::{
-    get_inputs_buffer, init_graph, populate_inputs,
-    profile::{profile_graph, ProfileConfig},
-    try_get_input_mapping,
+    get_inputs_buffer, graph_prime, init_graph_for, populate_inputs,
+    profile::{profile_graph, ProfileConfig, ProfileReport},
+    try_get_input_mapping, WitnessField,
 };
 use eyre::{bail, eyre, Context as _};
 use ruint::aliases::U256;
@@ -144,18 +144,39 @@ fn load_inputs(path: &Path) -> eyre::Result<HashMap<String, Vec<U256>>> {
         .collect()
 }
 
+fn profile<F: WitnessField>(
+    graph_bytes: &[u8],
+    inputs: &HashMap<String, Vec<U256>>,
+    options: &Options,
+) -> eyre::Result<ProfileReport> {
+    let graph = init_graph_for::<F>(graph_bytes).wrap_err("failed to load witness graph")?;
+    let input_names = inputs.keys().cloned().collect::<Vec<_>>();
+    let input_mapping = try_get_input_mapping(&input_names, &graph)?;
+    let mut input_buffer = get_inputs_buffer(circom_witness_rs::get_inputs_size(&graph));
+    populate_inputs(inputs, &input_mapping, &mut input_buffer);
+    profile_graph(&graph, &input_buffer, None, options.profile)
+}
+
 fn main() -> eyre::Result<()> {
     let options = parse_options()?;
     let graph_bytes = fs::read(&options.graph)
         .wrap_err_with(|| format!("failed to read graph from {}", options.graph.display()))?;
-    let graph = init_graph(&graph_bytes).wrap_err("failed to load witness graph")?;
     let inputs = load_inputs(&options.inputs)?;
-    let input_names = inputs.keys().cloned().collect::<Vec<_>>();
-    let input_mapping = try_get_input_mapping(&input_names, &graph)?;
-    let mut input_buffer = get_inputs_buffer(circom_witness_rs::get_inputs_size(&graph));
-    populate_inputs(&inputs, &input_mapping, &mut input_buffer);
-
-    let report = profile_graph(&graph, &input_buffer, None, options.profile)?;
+    let report = match graph_prime(&graph_bytes)? {
+        #[cfg(feature = "bn254")]
+        "bn128" => profile::<circom_witness_rs::fields::Bn254>(&graph_bytes, &inputs, &options)?,
+        #[cfg(feature = "bls12-381")]
+        "bls12381" => {
+            profile::<circom_witness_rs::fields::Bls12_381>(&graph_bytes, &inputs, &options)?
+        }
+        #[cfg(not(feature = "bn254"))]
+        "bn128" => bail!("this build cannot load bn128 graphs; enable the `bn254` feature"),
+        #[cfg(not(feature = "bls12-381"))]
+        "bls12381" => {
+            bail!("this build cannot load bls12381 graphs; enable the `bls12-381` feature")
+        }
+        prime => bail!("this build cannot load {prime} graphs"),
+    };
     let rendered = match options.format {
         OutputFormat::Llm => report.to_llm_text(),
         OutputFormat::Json => report.to_json_pretty()?,

@@ -9,7 +9,7 @@
 //! live in `examples/webauthn/README.md`.
 //!
 //! ```text
-//! cargo run --release --example webauthn -- --graph graph.bin --reference reference.wtns --reference-only
+//! cargo run --release --features bn254 --example webauthn -- --graph graph.bin --reference reference.wtns --reference-only
 //! ```
 
 use std::{
@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ark_bn254::Fr;
+use circom_witness_rs::fields::Bn254 as Fr;
 use circom_witness_rs::profile::{profile_graph, ProfileConfig};
 use circom_witness_rs::{
     custom::{
@@ -178,7 +178,7 @@ fn read_inputs(path: &Path) -> eyre::Result<HashMap<String, Vec<U256>>> {
         .collect()
 }
 
-fn scalar(call: RuntimeCallInfo<'_>, index: usize) -> Option<Fr> {
+fn scalar(call: RuntimeCallInfo<'_, Fr>, index: usize) -> Option<Fr> {
     let [value] = call.argument(index)? else {
         return None;
     };
@@ -189,13 +189,13 @@ fn dimension(value: Fr) -> Option<usize> {
     usize::try_from(BigUint::from(value)).ok()
 }
 
-fn dimensions(call: RuntimeCallInfo<'_>) -> Option<(usize, usize)> {
+fn dimensions(call: RuntimeCallInfo<'_, Fr>) -> Option<(usize, usize)> {
     let n = dimension(scalar(call, 0)?)?;
     let k = dimension(scalar(call, 1)?)?;
     (n > 0 && n <= 256 && k > 0 && k <= MAX_LIMBS).then_some((n, k))
 }
 
-fn limbs<'a>(call: RuntimeCallInfo<'a>, index: usize, count: usize) -> Option<&'a [Fr]> {
+fn limbs<'a>(call: RuntimeCallInfo<'a, Fr>, index: usize, count: usize) -> Option<&'a [Fr]> {
     call.argument(index)?.get(..count)
 }
 
@@ -251,7 +251,7 @@ fn write_signed_limbs(value: &BigUint, negative: bool, n: usize, output: &mut [F
     }
 }
 
-fn mod_inv(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
+fn mod_inv(call: RuntimeCallInfo<'_, Fr>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
         return Ok(NativeRuntimeOutcome::Fallback);
     };
@@ -273,7 +273,10 @@ fn mod_inv(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeR
     Ok(NativeRuntimeOutcome::Handled)
 }
 
-fn long_div2(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
+fn long_div2(
+    call: RuntimeCallInfo<'_, Fr>,
+    output: &mut [Fr],
+) -> eyre::Result<NativeRuntimeOutcome> {
     let (Some(n), Some(k), Some(m)) = (
         scalar(call, 0).and_then(dimension),
         scalar(call, 1).and_then(dimension),
@@ -317,7 +320,7 @@ fn long_div2(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<Nativ
 }
 
 fn short_div_norm(
-    call: RuntimeCallInfo<'_>,
+    call: RuntimeCallInfo<'_, Fr>,
     output: &mut [Fr],
 ) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
@@ -416,7 +419,7 @@ fn short_div_norm(
 }
 
 fn long_scalar_mult(
-    call: RuntimeCallInfo<'_>,
+    call: RuntimeCallInfo<'_, Fr>,
     output: &mut [Fr],
 ) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
@@ -457,7 +460,7 @@ fn long_scalar_mult(
     Ok(NativeRuntimeOutcome::Handled)
 }
 
-fn long_gt(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
+fn long_gt(call: RuntimeCallInfo<'_, Fr>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
         return Ok(NativeRuntimeOutcome::Fallback);
     };
@@ -486,7 +489,10 @@ fn long_gt(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeR
     Ok(NativeRuntimeOutcome::Handled)
 }
 
-fn long_sub(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
+fn long_sub(
+    call: RuntimeCallInfo<'_, Fr>,
+    output: &mut [Fr],
+) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
         return Ok(NativeRuntimeOutcome::Fallback);
     };
@@ -528,7 +534,10 @@ fn long_sub(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<Native
     Ok(NativeRuntimeOutcome::Handled)
 }
 
-fn long_add(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
+fn long_add(
+    call: RuntimeCallInfo<'_, Fr>,
+    output: &mut [Fr],
+) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
         return Ok(NativeRuntimeOutcome::Fallback);
     };
@@ -560,7 +569,7 @@ fn long_add(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<Native
 }
 
 fn long_sub_mod(
-    call: RuntimeCallInfo<'_>,
+    call: RuntimeCallInfo<'_, Fr>,
     output: &mut [Fr],
 ) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
@@ -593,7 +602,7 @@ fn long_sub_mod(
 }
 
 fn signed_long_to_short(
-    call: RuntimeCallInfo<'_>,
+    call: RuntimeCallInfo<'_, Fr>,
     output: &mut [Fr],
 ) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
@@ -617,7 +626,7 @@ fn signed_long_to_short(
 }
 
 fn signed_fp_carry(
-    call: RuntimeCallInfo<'_>,
+    call: RuntimeCallInfo<'_, Fr>,
     output: &mut [Fr],
 ) -> eyre::Result<NativeRuntimeOutcome> {
     let Some((n, k)) = dimensions(call) else {
@@ -657,7 +666,7 @@ fn signed_fp_carry(
     Ok(NativeRuntimeOutcome::Handled)
 }
 
-fn split(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
+fn split(call: RuntimeCallInfo<'_, Fr>, output: &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome> {
     let (Some(value), Some(n), Some(m)) = (
         scalar(call, 0),
         scalar(call, 1).and_then(dimension),
@@ -677,9 +686,9 @@ fn split(call: RuntimeCallInfo<'_>, output: &mut [Fr]) -> eyre::Result<NativeRun
 }
 
 type RuntimeHandler =
-    for<'a> fn(RuntimeCallInfo<'a>, &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome>;
+    for<'a> fn(RuntimeCallInfo<'a, Fr>, &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome>;
 
-fn runtime_function(name: &str, handler: RuntimeHandler) -> NativeRuntimeFunction {
+fn runtime_function(name: &str, handler: RuntimeHandler) -> NativeRuntimeFunction<Fr> {
     NativeRuntimeFunction::try_named(
         format!("webauthn::{name}"),
         RuntimeFunctionMatcher::numeric_suffix(name),
@@ -689,7 +698,7 @@ fn runtime_function(name: &str, handler: RuntimeHandler) -> NativeRuntimeFunctio
 
 fn webauthn_runtime_functions(
     tracked: bool,
-) -> (Vec<NativeRuntimeFunction>, Vec<NativeRuntimeCoverage>) {
+) -> (Vec<NativeRuntimeFunction<Fr>>, Vec<NativeRuntimeCoverage>) {
     let mut functions = Vec::new();
     let mut coverage = Vec::new();
     for (name, handler) in [
@@ -717,7 +726,7 @@ fn webauthn_runtime_functions(
     (functions, coverage)
 }
 
-fn benchmark(graph: &Graph, inputs: &[U256], iterations: usize) -> eyre::Result<Vec<Duration>> {
+fn benchmark(graph: &Graph<Fr>, inputs: &[U256], iterations: usize) -> eyre::Result<Vec<Duration>> {
     let mut evaluator = graph.evaluator(None)?;
     black_box(evaluator.evaluate(black_box(inputs))?.len());
     let mut samples = Vec::with_capacity(iterations);

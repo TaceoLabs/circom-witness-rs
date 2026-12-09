@@ -1,11 +1,9 @@
 use std::{cmp::Ordering, collections::HashMap, ops::Range, ops::Shr};
 
-use crate::{BlackBoxFunction, M};
-use ark_bn254::Fr;
+use crate::{BlackBoxFunction, WitnessField};
 use eyre::bail;
 use rand::Rng;
 use ruint::aliases::U256;
-use ruint::uint;
 use serde::{Deserialize, Serialize};
 
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize, Compress, Validate};
@@ -62,11 +60,12 @@ pub enum Operation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Node {
+#[serde(bound = "")]
+pub enum Node<F: WitnessField> {
     Input(usize),
     Constant(U256),
     #[serde(serialize_with = "ark_se", deserialize_with = "ark_de")]
-    MontConstant(Fr),
+    MontConstant(F),
     Op(Operation, usize, usize),
     BBF(String, Vec<usize>),
     RuntimeCall {
@@ -88,8 +87,8 @@ pub(crate) struct EvaluationPlan {
 /// Reorders independent nodes into division-depth layers. Each division block can then use one
 /// field inversion for the whole block, while all node references remain backwards.
 #[cfg(test)]
-pub(crate) fn prepare_evaluation(
-    nodes: &mut Vec<Node>,
+pub(crate) fn prepare_evaluation<F: WitnessField>(
+    nodes: &mut Vec<Node<F>>,
     outputs: &mut [usize],
 ) -> eyre::Result<EvaluationPlan> {
     let mut depths = Vec::<usize>::with_capacity(nodes.len());
@@ -196,69 +195,69 @@ pub(crate) fn prepare_evaluation(
     Ok(EvaluationPlan { division_batches })
 }
 
-fn cmp_balanced(a: U256, b: U256) -> Ordering {
-    match (a > M.shr(1), b > M.shr(1)) {
+fn cmp_balanced<F: WitnessField>(a: U256, b: U256) -> Ordering {
+    match (a > F::M.shr(1), b > F::M.shr(1)) {
         (false, true) => Ordering::Greater,
         (true, false) => Ordering::Less,
         (false, false) => a.cmp(&b),
         (true, true) => {
             // both negative: compare reversed
-            let ma = M - a;
-            let mb = M - b;
+            let ma = F::M - a;
+            let mb = F::M - b;
             mb.cmp(&ma)
         }
     }
 }
 
 impl Operation {
-    pub fn eval(&self, a: U256, b: U256) -> U256 {
-        let a = a % M;
-        let b = b % M;
-        self.eval_canonical(a, b)
+    pub fn eval<F: WitnessField>(&self, a: U256, b: U256) -> U256 {
+        let a = a % F::M;
+        let b = b % F::M;
+        self.eval_canonical::<F>(a, b)
     }
 
-    fn eval_canonical(&self, a: U256, b: U256) -> U256 {
+    fn eval_canonical<F: WitnessField>(&self, a: U256, b: U256) -> U256 {
         use Operation::*;
         match self {
-            Add => a.add_mod(b, M),
-            Sub => a.add_mod(M - b, M),
-            Mul => a.mul_mod(b, M),
+            Add => a.add_mod(b, F::M),
+            Sub => a.add_mod(F::M - b, F::M),
+            Mul => a.mul_mod(b, F::M),
             Eq => U256::from(a == b),
             Neq => U256::from(a != b),
-            Lt => U256::from(cmp_balanced(a, b).is_lt()),
-            Gt => U256::from(cmp_balanced(a, b).is_gt()),
-            Leq => U256::from(cmp_balanced(a, b).is_le()),
-            Geq => U256::from(cmp_balanced(a, b).is_ge()),
+            Lt => U256::from(cmp_balanced::<F>(a, b).is_lt()),
+            Gt => U256::from(cmp_balanced::<F>(a, b).is_gt()),
+            Leq => U256::from(cmp_balanced::<F>(a, b).is_le()),
+            Geq => U256::from(cmp_balanced::<F>(a, b).is_ge()),
             Lor => U256::from(a != U256::ZERO || b != U256::ZERO),
-            Shl => compute_shl(a, b),
-            Shr => compute_shr(a, b),
-            Bor => reduce_masked(a.bitor(b)),
+            Shl => compute_shl::<F>(a, b),
+            Shr => compute_shr::<F>(a, b),
+            Bor => reduce_masked::<F>(a.bitor(b)),
             Band => a.bitand(b),
-            Bxor => reduce_masked(a.bitxor(b)),
-            Bnot => reduce_masked(bit_mask() ^ a),
+            Bxor => reduce_masked::<F>(a.bitxor(b)),
+            Bnot => reduce_masked::<F>(bit_mask::<F>() ^ a),
             Lnot => U256::from(a == U256::ZERO),
             Land => U256::from(a != U256::ZERO && b != U256::ZERO),
             Neg => {
                 if a == U256::ZERO {
                     U256::ZERO
                 } else {
-                    M - a
+                    F::M - a
                 }
             }
-            Inv => a.inv_mod(M).unwrap(),
-            Div => a.mul_mod(b.inv_mod(M).unwrap(), M),
+            Inv => a.inv_mod(F::M).unwrap(),
+            Div => a.mul_mod(b.inv_mod(F::M).unwrap(), F::M),
             SafeDiv => b
-                .inv_mod(M)
-                .map(|inverse| a.mul_mod(inverse, M))
+                .inv_mod(F::M)
+                .map(|inverse| a.mul_mod(inverse, F::M))
                 .unwrap_or(U256::ZERO),
             Mod => a.reduce_mod(b),
-            Pow => a.pow_mod(b, M),
+            Pow => a.pow_mod(b, F::M),
             IDiv => a / b,
             _ => unimplemented!("operator {:?} not implemented", self),
         }
     }
 
-    pub fn eval_fr(&self, a: Fr, b: Fr) -> Fr {
+    pub fn eval_fr<F: WitnessField>(&self, a: F, b: F) -> F {
         use Operation::*;
         match self {
             Add => a + b,
@@ -267,13 +266,13 @@ impl Operation {
             Eq => (a == b).into(),
             Neq => (a != b).into(),
             Neg => -a,
-            Lor => (a != Fr::from(0_u64) || b != Fr::from(0_u64)).into(),
-            Land => (a != Fr::from(0_u64) && b != Fr::from(0_u64)).into(),
-            Lnot => (a == Fr::from(0_u64)).into(),
+            Lor => (a != F::from(0_u64) || b != F::from(0_u64)).into(),
+            Land => (a != F::from(0_u64) && b != F::from(0_u64)).into(),
+            Lnot => (a == F::from(0_u64)).into(),
             Lt | Gt | Leq | Geq => {
                 let a: U256 = a.into();
                 let b: U256 = b.into();
-                let ordering = cmp_balanced(a, b);
+                let ordering = cmp_balanced::<F>(a, b);
                 let result = match self {
                     Lt => ordering.is_lt(),
                     Gt => ordering.is_gt(),
@@ -281,20 +280,20 @@ impl Operation {
                     Geq => ordering.is_ge(),
                     _ => unreachable!(),
                 };
-                Fr::from(result)
+                F::from(result)
             }
             IDiv | Mod => {
                 let a: U256 = a.into();
                 let b: U256 = b.into();
                 match (u64::try_from(a), u64::try_from(b)) {
-                    (Ok(a), Ok(b)) => Fr::from(if matches!(self, IDiv) { a / b } else { a % b }),
-                    _ => Fr::new(self.eval_canonical(a, b).into()),
+                    (Ok(a), Ok(b)) => F::from(if matches!(self, IDiv) { a / b } else { a % b }),
+                    _ => F::from_canonical(self.eval_canonical::<F>(a, b)),
                 }
             }
             Div => a / b,
             SafeDiv => {
-                if b == Fr::from(0_u64) {
-                    Fr::from(0_u64)
+                if b == F::from(0_u64) {
+                    F::from(0_u64)
                 } else {
                     a / b
                 }
@@ -302,53 +301,53 @@ impl Operation {
             _ => {
                 let a: U256 = a.into();
                 let b: U256 = b.into();
-                Fr::new(self.eval_canonical(a, b).into())
+                F::from_canonical(self.eval_canonical::<F>(a, b))
             }
         }
     }
 }
 
-fn compute_shl(a: U256, b: U256) -> U256 {
-    if b > M.shr(1) {
-        shift_right(a, M - b)
+fn compute_shl<F: WitnessField>(a: U256, b: U256) -> U256 {
+    if b > F::M.shr(1) {
+        shift_right::<F>(a, F::M - b)
     } else {
-        shift_left(a, b)
+        shift_left::<F>(a, b)
     }
 }
 
-fn compute_shr(a: U256, b: U256) -> U256 {
-    if b > M.shr(1) {
-        shift_left(a, M - b)
+fn compute_shr<F: WitnessField>(a: U256, b: U256) -> U256 {
+    if b > F::M.shr(1) {
+        shift_left::<F>(a, F::M - b)
     } else {
-        shift_right(a, b)
+        shift_right::<F>(a, b)
     }
 }
 
-fn bit_mask() -> U256 {
-    (U256::ONE << M.bit_len()) - U256::ONE
+fn bit_mask<F: WitnessField>() -> U256 {
+    (U256::ONE << F::FIELD_BITS) - U256::ONE
 }
 
-fn reduce_masked(value: U256) -> U256 {
-    // Bitwise results are masked to 254 bits. Since M has 254 bits, one conditional subtraction
-    // is the complete field reduction.
-    debug_assert!(value < M + M);
-    if value >= M {
-        value - M
+fn reduce_masked<F: WitnessField>(value: U256) -> U256 {
+    // Bitwise results are masked to FIELD_BITS bits. Since M has FIELD_BITS bits, one conditional
+    // subtraction is the complete field reduction.
+    debug_assert!(value < F::M + F::M);
+    if value >= F::M {
+        value - F::M
     } else {
         value
     }
 }
 
-fn shift_left(a: U256, amount: U256) -> U256 {
-    if amount >= uint!(254) {
+fn shift_left<F: WitnessField>(a: U256, amount: U256) -> U256 {
+    if amount >= U256::from(F::FIELD_BITS) {
         U256::ZERO
     } else {
-        reduce_masked((a << amount.to::<usize>()) & bit_mask())
+        reduce_masked::<F>((a << amount.to::<usize>()) & bit_mask::<F>())
     }
 }
 
-fn shift_right(a: U256, amount: U256) -> U256 {
-    if amount >= uint!(254) {
+fn shift_right<F: WitnessField>(a: U256, amount: U256) -> U256 {
+    if amount >= U256::from(F::FIELD_BITS) {
         U256::ZERO
     } else {
         a >> amount.to::<usize>()
@@ -356,7 +355,7 @@ fn shift_right(a: U256, amount: U256) -> U256 {
 }
 
 /// All references must be backwards.
-fn assert_valid(nodes: &[Node]) {
+fn assert_valid<F: WitnessField>(nodes: &[Node<F>]) {
     for (i, node) in nodes.iter().enumerate() {
         match node {
             Node::Op(_, a, b) => {
@@ -371,7 +370,7 @@ fn assert_valid(nodes: &[Node]) {
     }
 }
 
-pub fn optimize(nodes: &mut Vec<Node>, outputs: &mut [usize]) {
+pub fn optimize<F: WitnessField>(nodes: &mut Vec<Node<F>>, outputs: &mut [usize]) {
     tree_shake(nodes, outputs);
     propagate(nodes);
     value_numbering(nodes, outputs);
@@ -390,21 +389,21 @@ fn strip_suffix_number(s: String) -> String {
     s
 }
 
-pub fn evaluate(
-    nodes: &[Node],
+pub fn evaluate<F: WitnessField>(
+    nodes: &[Node<F>],
     inputs: &[U256],
     outputs: &[usize],
-    bbfs: Option<&HashMap<String, BlackBoxFunction>>,
+    bbfs: Option<&HashMap<String, BlackBoxFunction<F>>>,
 ) -> eyre::Result<Vec<U256>> {
     assert_valid(nodes);
     evaluate_with_plan(nodes, inputs, outputs, bbfs, &EvaluationPlan::default())
 }
 
-pub(crate) fn evaluate_with_plan(
-    nodes: &[Node],
+pub(crate) fn evaluate_with_plan<F: WitnessField>(
+    nodes: &[Node<F>],
     inputs: &[U256],
     outputs: &[usize],
-    bbfs: Option<&HashMap<String, BlackBoxFunction>>,
+    bbfs: Option<&HashMap<String, BlackBoxFunction<F>>>,
     plan: &EvaluationPlan,
 ) -> eyre::Result<Vec<U256>> {
     // Evaluate the graph.
@@ -436,15 +435,14 @@ pub(crate) fn evaluate_with_plan(
 
         let node = &nodes[index];
         let value = match node {
-            Node::Constant(c) => Fr::new(c.into()),
+            Node::Constant(c) => F::from_canonical(*c),
             Node::MontConstant(c) => *c,
-            Node::Input(i) => {
-                if *i < inputs.len() {
-                    Fr::new(inputs[*i].into())
-                } else {
-                    Fr::new(U256::MAX.into())
-                }
-            }
+            Node::Input(i) => F::from_u256_reduced(*inputs.get(*i).ok_or_else(|| {
+                eyre::eyre!(
+                    "witness input buffer has {} values, but the graph reads input {i}",
+                    inputs.len()
+                )
+            })?),
             Node::Op(op, a, b) => op.eval_fr(values[*a], values[*b]),
             Node::BBF(name, params) => {
                 if let Some(bbfs) = bbfs {
@@ -481,13 +479,13 @@ pub(crate) fn evaluate_with_plan(
 /// Multiplication remains in Montgomery form. Only the accumulated product takes the round trip
 /// through canonical `U256`, where `ruint`'s modular inverse is substantially faster than the
 /// generic field inversion. `scratch` is retained by the caller and reused across division batches.
-pub(crate) fn batch_inversion_u256(values: &mut [Fr], scratch: &mut Vec<Fr>) {
+pub(crate) fn batch_inversion_u256<F: WitnessField>(values: &mut [F], scratch: &mut Vec<F>) {
     scratch.clear();
     scratch.reserve(values.len());
 
-    let mut product = Fr::from(1_u64);
+    let mut product = F::from(1_u64);
     for &value in values.iter() {
-        assert!(value != Fr::from(0_u64), "attempt to divide by zero");
+        assert!(value != F::from(0_u64), "attempt to divide by zero");
         scratch.push(product);
         product *= value;
     }
@@ -498,9 +496,9 @@ pub(crate) fn batch_inversion_u256(values: &mut [Fr], scratch: &mut Vec<Fr>) {
 
     let product: U256 = product.into();
     let product_inverse = product
-        .inv_mod(M)
+        .inv_mod(F::M)
         .expect("a product of non-zero field elements must be invertible");
-    let mut inverse = Fr::new(product_inverse.into());
+    let mut inverse = F::from_canonical(product_inverse);
 
     for (value, prefix) in values.iter_mut().zip(scratch.iter()).rev() {
         let original = *value;
@@ -510,13 +508,13 @@ pub(crate) fn batch_inversion_u256(values: &mut [Fr], scratch: &mut Vec<Fr>) {
 }
 
 /// Constant propagation
-pub fn propagate(nodes: &mut [Node]) {
+pub fn propagate<F: WitnessField>(nodes: &mut [Node<F>]) {
     assert_valid(nodes);
     let mut constants = 0_usize;
     for i in 0..nodes.len() {
         if let Node::Op(op, a, b) = nodes[i] {
             if let (Node::Constant(va), Node::Constant(vb)) = (nodes[a].clone(), nodes[b].clone()) {
-                nodes[i] = Node::Constant(op.eval(va, vb));
+                nodes[i] = Node::Constant(op.eval::<F>(va, vb));
                 constants += 1;
             } else if a == b {
                 // Not constant but equal
@@ -537,7 +535,7 @@ pub fn propagate(nodes: &mut [Node]) {
 }
 
 /// Remove unused nodes
-pub fn tree_shake(nodes: &mut Vec<Node>, outputs: &mut [usize]) {
+pub fn tree_shake<F: WitnessField>(nodes: &mut Vec<Node<F>>, outputs: &mut [usize]) {
     assert_valid(nodes);
 
     // Mark all nodes that are used.
@@ -611,7 +609,7 @@ pub fn tree_shake(nodes: &mut Vec<Node>, outputs: &mut [usize]) {
 }
 
 /// Randomly evaluate the graph
-fn random_eval(nodes: &mut [Node]) -> Vec<U256> {
+fn random_eval<F: WitnessField>(nodes: &mut [Node<F>]) -> Vec<U256> {
     let mut rng = rand::thread_rng();
     let mut values = Vec::with_capacity(nodes.len());
     let mut inputs = HashMap::new();
@@ -619,7 +617,7 @@ fn random_eval(nodes: &mut [Node]) -> Vec<U256> {
     for node in nodes.iter() {
         use Operation::*;
         let value = match node {
-            Node::BBF(_, _) | Node::RuntimeCall { .. } => rng.gen::<U256>() % M,
+            Node::BBF(_, _) | Node::RuntimeCall { .. } => rng.gen::<U256>() % F::M,
             // Constants evaluate to themselves
             Node::Constant(c) => *c,
 
@@ -628,14 +626,14 @@ fn random_eval(nodes: &mut [Node]) -> Vec<U256> {
             // Algebraic Ops are evaluated directly
             // Since the field is large, by Swartz-Zippel if
             // two values are the same then they are likely algebraically equal.
-            Node::Op(op @ (Add | Sub | Mul | Neg), a, b) => op.eval(values[*a], values[*b]),
+            Node::Op(op @ (Add | Sub | Mul | Neg), a, b) => op.eval::<F>(values[*a], values[*b]),
 
             // Input and non-algebraic ops are random functions
             // TODO: https://github.com/recmo/uint/issues/95 and use .gen_range(..M)
-            Node::Input(i) => *inputs.entry(*i).or_insert_with(|| rng.gen::<U256>() % M),
+            Node::Input(i) => *inputs.entry(*i).or_insert_with(|| rng.gen::<U256>() % F::M),
             Node::Op(op, a, b) => *prfs
                 .entry((*op, values[*a], values[*b]))
-                .or_insert_with(|| rng.gen::<U256>() % M),
+                .or_insert_with(|| rng.gen::<U256>() % F::M),
         };
         values.push(value);
     }
@@ -643,7 +641,7 @@ fn random_eval(nodes: &mut [Node]) -> Vec<U256> {
 }
 
 /// Value numbering
-pub fn value_numbering(nodes: &mut [Node], outputs: &mut [usize]) {
+pub fn value_numbering<F: WitnessField>(nodes: &mut [Node<F>], outputs: &mut [usize]) {
     assert_valid(nodes);
 
     // Evaluate the graph in random field elements.
@@ -687,7 +685,7 @@ pub fn value_numbering(nodes: &mut [Node], outputs: &mut [usize]) {
 }
 
 /// Probabilistic constant determination
-pub fn constants(nodes: &mut [Node]) {
+pub fn constants<F: WitnessField>(nodes: &mut [Node<F>]) {
     assert_valid(nodes);
 
     // Evaluate the graph in random field elements.
@@ -709,11 +707,11 @@ pub fn constants(nodes: &mut [Node]) {
 }
 
 /// Convert to Montgomery form
-pub fn montgomery_form(nodes: &mut [Node]) {
+pub fn montgomery_form<F: WitnessField>(nodes: &mut [Node<F>]) {
     for node in nodes.iter_mut() {
         use Node::*;
         match node {
-            Constant(c) => *node = MontConstant(Fr::new((*c).into())),
+            Constant(c) => *node = MontConstant(F::from_canonical(*c)),
             MontConstant(..) => (),
             Input(..) => (),
             Op(..) => (),
@@ -727,43 +725,79 @@ pub fn montgomery_form(nodes: &mut [Node]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    type Fr = crate::field::TestField;
     use ark_ff::batch_inversion;
     use rand::{rngs::StdRng, SeedableRng};
+    use ruint::uint;
 
-    #[test]
-    fn bitwise_complement_uses_the_field_bit_width() {
-        assert_eq!(Operation::Bnot.eval(U256::ZERO, U256::ZERO), bit_mask() % M);
-        assert_eq!(Operation::Bnot.eval(bit_mask(), U256::ZERO), U256::ZERO);
+    /// Instantiates a generic test once per supported field.
+    macro_rules! for_each_field {
+        ($($test:ident),* $(,)?) => {
+            $(
+                mod $test {
+                    #[cfg(feature = "bn254")]
+                    #[test]
+                    fn bn254() {
+                        super::$test::<ark_bn254::Fr>();
+                    }
+
+                    #[cfg(feature = "bls12-381")]
+                    #[test]
+                    fn bls12_381() {
+                        super::$test::<ark_bls12_381::Fr>();
+                    }
+                }
+            )*
+        };
     }
 
-    #[test]
-    fn shifts_follow_circoms_signed_field_semantics() {
-        let negative_one = M - U256::ONE;
+    for_each_field!(
+        bitwise_complement_uses_the_field_bit_width,
+        shifts_follow_circoms_signed_field_semantics,
+        field_fast_paths_match_canonical_u256_operations,
+        u256_batch_inversion_matches_ark_for_varying_batch_sizes,
+    );
+
+    fn bitwise_complement_uses_the_field_bit_width<F: WitnessField>() {
         assert_eq!(
-            Operation::Shl.eval(uint!(8_U256), U256::ONE),
+            Operation::Bnot.eval::<F>(U256::ZERO, U256::ZERO),
+            bit_mask::<F>() % F::M
+        );
+        assert_eq!(
+            Operation::Bnot.eval::<F>(bit_mask::<F>(), U256::ZERO),
+            U256::ZERO
+        );
+    }
+
+    fn shifts_follow_circoms_signed_field_semantics<F: WitnessField>() {
+        let negative_one = F::M - U256::ONE;
+        assert_eq!(
+            Operation::Shl.eval::<F>(uint!(8_U256), U256::ONE),
             uint!(16_U256)
         );
-        assert_eq!(Operation::Shr.eval(uint!(8_U256), U256::ONE), uint!(4_U256));
         assert_eq!(
-            Operation::Shl.eval(uint!(8_U256), negative_one),
+            Operation::Shr.eval::<F>(uint!(8_U256), U256::ONE),
             uint!(4_U256)
         );
         assert_eq!(
-            Operation::Shr.eval(uint!(8_U256), negative_one),
+            Operation::Shl.eval::<F>(uint!(8_U256), negative_one),
+            uint!(4_U256)
+        );
+        assert_eq!(
+            Operation::Shr.eval::<F>(uint!(8_U256), negative_one),
             uint!(16_U256)
         );
         assert_eq!(
-            Operation::Shl.eval(uint!(8_U256), uint!(254_U256)),
+            Operation::Shl.eval::<F>(uint!(8_U256), U256::from(F::FIELD_BITS)),
             U256::ZERO
         );
         assert_eq!(
-            Operation::Shr.eval(uint!(8_U256), uint!(254_U256)),
+            Operation::Shr.eval::<F>(uint!(8_U256), U256::from(F::FIELD_BITS)),
             U256::ZERO
         );
     }
 
-    #[test]
-    fn field_fast_paths_match_canonical_u256_operations() {
+    fn field_fast_paths_match_canonical_u256_operations<F: WitnessField>() {
         let operations = [
             Operation::Neq,
             Operation::Lt,
@@ -784,22 +818,22 @@ mod tests {
         ];
         let inputs = [
             (U256::from(123_u64), U256::from(17_u64)),
-            (M - U256::from(5_u64), M - U256::from(7_u64)),
+            (F::M - U256::from(5_u64), F::M - U256::from(7_u64)),
         ];
 
         for operation in operations {
             for (left, right) in inputs {
                 let actual: U256 = operation
-                    .eval_fr(Fr::new(left.into()), Fr::new(right.into()))
+                    .eval_fr(F::from_canonical(left), F::from_canonical(right))
                     .into();
-                assert_eq!(actual, operation.eval(left, right), "{operation:?}");
+                assert_eq!(actual, operation.eval::<F>(left, right), "{operation:?}");
             }
         }
     }
 
     #[test]
     fn independent_divisions_are_batched_without_changing_results() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Input(1),
             Node::Input(2),
@@ -826,19 +860,18 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    #[test]
-    fn u256_batch_inversion_matches_ark_for_varying_batch_sizes() {
+    fn u256_batch_inversion_matches_ark_for_varying_batch_sizes<F: WitnessField>() {
         let mut rng = StdRng::seed_from_u64(0x7869_3262_6174_6368);
         let mut scratch = Vec::new();
 
         for size in [0, 1, 2, 3, 7, 32, 127, 256] {
             let mut actual = (0..size)
                 .map(|_| {
-                    let mut value = rng.gen::<U256>() % M;
+                    let mut value = rng.gen::<U256>() % F::M;
                     if value == U256::ZERO {
                         value = U256::ONE;
                     }
-                    Fr::new(value.into())
+                    F::from_canonical(value)
                 })
                 .collect::<Vec<_>>();
             let mut expected = actual.clone();

@@ -8,8 +8,8 @@ use circom_witness_graph_builder::{
 use eyre::{eyre, Context as _};
 
 fn usage() -> &'static str {
-    "usage: circom-witness-graph-builder [--O1|--O2] [--compression-level LEVEL] \
-     <circuit> [output] [library paths...]"
+    "usage: circom-witness-graph-builder [--O1|--O2] [--prime bn128|bls12381] \
+     [--compression-level LEVEL] <circuit> [output] [library paths...]"
 }
 
 fn main() -> eyre::Result<()> {
@@ -24,6 +24,15 @@ fn main() -> eyre::Result<()> {
             "--O2" => {
                 options.use_o1 = false;
                 arguments.next();
+            }
+            "--prime" => {
+                arguments.next();
+                options.prime = arguments
+                    .next()
+                    .ok_or_else(|| eyre!("--prime requires a Circom prime name"))?
+                    .to_str()
+                    .ok_or_else(|| eyre!("prime name is not valid UTF-8"))?
+                    .parse()?;
             }
             "--compression-level" => {
                 arguments.next();

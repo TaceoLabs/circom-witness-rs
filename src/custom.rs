@@ -7,19 +7,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ark_bn254::Fr;
+use crate::WitnessField;
 use eyre::{bail, eyre, Context as _};
 use ruint::aliases::U256;
 use serde::{Deserialize, Serialize};
 
-use crate::{graph::Node, BlackBoxFunction, Graph, M};
+use crate::{graph::Node, BlackBoxFunction, Graph};
 
 /// Native field code that replaces a subgraph.
 ///
 /// Inputs and outputs use the order supplied to [`NativeSubgraph::new`] or
 /// [`NativeSubgraph::try_new`]. The output slice is pre-sized and initialized to zero.
-pub type NativeSubgraphFunction =
-    Arc<dyn Fn(&[Fr], &mut [Fr]) -> eyre::Result<()> + Send + Sync + 'static>;
+pub type NativeSubgraphFunction<F> =
+    Arc<dyn Fn(&[F], &mut [F]) -> eyre::Result<()> + Send + Sync + 'static>;
 
 /// Selects runtime Circom functions by their generated name.
 ///
@@ -74,20 +74,20 @@ impl RuntimeFunctionMatcher {
 /// their original top-level boundaries, which is essential for bigint kernels whose arrays have
 /// specialized lengths at each call site.
 #[derive(Debug, Clone, Copy)]
-pub struct RuntimeCallInfo<'a> {
+pub struct RuntimeCallInfo<'a, F: WitnessField> {
     function_id: usize,
     function_name: &'a str,
-    arguments: &'a [Fr],
+    arguments: &'a [F],
     argument_sizes: &'a [usize],
     arena_size: usize,
     result_count: usize,
 }
 
-impl<'a> RuntimeCallInfo<'a> {
+impl<'a, F: WitnessField> RuntimeCallInfo<'a, F> {
     pub(crate) fn new(
         function_id: usize,
         function_name: &'a str,
-        arguments: &'a [Fr],
+        arguments: &'a [F],
         argument_sizes: &'a [usize],
         arena_size: usize,
         result_count: usize,
@@ -110,7 +110,7 @@ impl<'a> RuntimeCallInfo<'a> {
         self.function_name
     }
 
-    pub fn arguments(self) -> &'a [Fr] {
+    pub fn arguments(self) -> &'a [F] {
         self.arguments
     }
 
@@ -118,7 +118,7 @@ impl<'a> RuntimeCallInfo<'a> {
         self.argument_sizes
     }
 
-    pub fn argument(self, index: usize) -> Option<&'a [Fr]> {
+    pub fn argument(self, index: usize) -> Option<&'a [F]> {
         let start = self
             .argument_sizes
             .get(..index)?
@@ -157,7 +157,7 @@ pub struct NativeRuntimeCallShape {
 }
 
 impl NativeRuntimeCallShape {
-    fn from_call(call: RuntimeCallInfo<'_>) -> Self {
+    fn from_call<F: WitnessField>(call: RuntimeCallInfo<'_, F>) -> Self {
         Self {
             function_id: call.function_id(),
             function_name: call.function_name().to_owned(),
@@ -218,7 +218,7 @@ impl NativeRuntimeCoverage {
         }
     }
 
-    fn begin(&self, call: RuntimeCallInfo<'_>) -> NativeRuntimeCallShape {
+    fn begin<F: WitnessField>(&self, call: RuntimeCallInfo<'_, F>) -> NativeRuntimeCallShape {
         let shape = NativeRuntimeCallShape::from_call(call);
         let mut state = self
             .state
@@ -289,8 +289,8 @@ impl NativeRuntimeCoverage {
     }
 }
 
-pub type NativeRuntimeFunctionCallback = Arc<
-    dyn for<'a> Fn(RuntimeCallInfo<'a>, &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome>
+pub type NativeRuntimeFunctionCallback<F> = Arc<
+    dyn for<'a> Fn(RuntimeCallInfo<'a, F>, &mut [F]) -> eyre::Result<NativeRuntimeOutcome>
         + Send
         + Sync
         + 'static,
@@ -301,14 +301,14 @@ pub type NativeRuntimeFunctionCallback = Arc<
 /// Every invocation, including calls nested inside portable runtime IR, passes through matching
 /// handlers. A handler may decline a call shape with [`NativeRuntimeOutcome::Fallback`].
 #[derive(Clone)]
-pub struct NativeRuntimeFunction {
+pub struct NativeRuntimeFunction<F: WitnessField> {
     name: String,
     matcher: RuntimeFunctionMatcher,
-    function: NativeRuntimeFunctionCallback,
+    function: NativeRuntimeFunctionCallback<F>,
     coverage: Option<NativeRuntimeCoverage>,
 }
 
-impl fmt::Debug for NativeRuntimeFunction {
+impl<F: WitnessField> fmt::Debug for NativeRuntimeFunction<F> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("NativeRuntimeFunction")
@@ -318,10 +318,10 @@ impl fmt::Debug for NativeRuntimeFunction {
     }
 }
 
-impl NativeRuntimeFunction {
+impl<F: WitnessField> NativeRuntimeFunction<F> {
     pub fn new(
         matcher: RuntimeFunctionMatcher,
-        function: impl for<'a> Fn(RuntimeCallInfo<'a>, &mut [Fr]) -> NativeRuntimeOutcome
+        function: impl for<'a> Fn(RuntimeCallInfo<'a, F>, &mut [F]) -> NativeRuntimeOutcome
             + Send
             + Sync
             + 'static,
@@ -334,7 +334,7 @@ impl NativeRuntimeFunction {
     pub fn named(
         name: impl Into<String>,
         matcher: RuntimeFunctionMatcher,
-        function: impl for<'a> Fn(RuntimeCallInfo<'a>, &mut [Fr]) -> NativeRuntimeOutcome
+        function: impl for<'a> Fn(RuntimeCallInfo<'a, F>, &mut [F]) -> NativeRuntimeOutcome
             + Send
             + Sync
             + 'static,
@@ -346,7 +346,7 @@ impl NativeRuntimeFunction {
 
     pub fn try_new(
         matcher: RuntimeFunctionMatcher,
-        function: impl for<'a> Fn(RuntimeCallInfo<'a>, &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome>
+        function: impl for<'a> Fn(RuntimeCallInfo<'a, F>, &mut [F]) -> eyre::Result<NativeRuntimeOutcome>
             + Send
             + Sync
             + 'static,
@@ -359,7 +359,7 @@ impl NativeRuntimeFunction {
     pub fn try_named(
         name: impl Into<String>,
         matcher: RuntimeFunctionMatcher,
-        function: impl for<'a> Fn(RuntimeCallInfo<'a>, &mut [Fr]) -> eyre::Result<NativeRuntimeOutcome>
+        function: impl for<'a> Fn(RuntimeCallInfo<'a, F>, &mut [F]) -> eyre::Result<NativeRuntimeOutcome>
             + Send
             + Sync
             + 'static,
@@ -392,8 +392,8 @@ impl NativeRuntimeFunction {
 
     pub(crate) fn evaluate(
         &self,
-        call: RuntimeCallInfo<'_>,
-        outputs: &mut [Fr],
+        call: RuntimeCallInfo<'_, F>,
+        outputs: &mut [F],
     ) -> eyre::Result<NativeRuntimeOutcome> {
         let shape = self.coverage.as_ref().map(|coverage| coverage.begin(call));
         let result = (self.function)(call, outputs);
@@ -405,14 +405,14 @@ impl NativeRuntimeFunction {
 }
 
 /// Collects all process-local optimizations before building a customized graph.
-pub struct GraphCustomizer<'graph> {
-    pub(crate) graph: &'graph Graph,
-    pub(crate) subgraphs: Vec<NativeSubgraph>,
-    pub(crate) runtime_functions: Vec<NativeRuntimeFunction>,
+pub struct GraphCustomizer<'graph, F: WitnessField> {
+    pub(crate) graph: &'graph Graph<F>,
+    pub(crate) subgraphs: Vec<NativeSubgraph<F>>,
+    pub(crate) runtime_functions: Vec<NativeRuntimeFunction<F>>,
 }
 
-impl<'graph> GraphCustomizer<'graph> {
-    pub(crate) fn new(graph: &'graph Graph) -> Self {
+impl<'graph, F: WitnessField> GraphCustomizer<'graph, F> {
+    pub(crate) fn new(graph: &'graph Graph<F>) -> Self {
         Self {
             graph,
             subgraphs: Vec::new(),
@@ -420,33 +420,33 @@ impl<'graph> GraphCustomizer<'graph> {
         }
     }
 
-    pub fn native_subgraph(mut self, replacement: NativeSubgraph) -> Self {
+    pub fn native_subgraph(mut self, replacement: NativeSubgraph<F>) -> Self {
         self.subgraphs.push(replacement);
         self
     }
 
     pub fn native_subgraphs(
         mut self,
-        replacements: impl IntoIterator<Item = NativeSubgraph>,
+        replacements: impl IntoIterator<Item = NativeSubgraph<F>>,
     ) -> Self {
         self.subgraphs.extend(replacements);
         self
     }
 
-    pub fn runtime_function(mut self, function: NativeRuntimeFunction) -> Self {
+    pub fn runtime_function(mut self, function: NativeRuntimeFunction<F>) -> Self {
         self.runtime_functions.push(function);
         self
     }
 
     pub fn runtime_functions(
         mut self,
-        functions: impl IntoIterator<Item = NativeRuntimeFunction>,
+        functions: impl IntoIterator<Item = NativeRuntimeFunction<F>>,
     ) -> Self {
         self.runtime_functions.extend(functions);
         self
     }
 
-    pub fn build(self) -> eyre::Result<Graph> {
+    pub fn build(self) -> eyre::Result<Graph<F>> {
         self.graph
             .apply_customizations(&self.subgraphs, &self.runtime_functions)
     }
@@ -458,14 +458,14 @@ impl<'graph> GraphCustomizer<'graph> {
 /// and the input boundary are replaced. Constants inside the region are deliberately not passed to
 /// the callback: optimized code is expected to bake them in.
 #[derive(Clone)]
-pub struct NativeSubgraph {
+pub struct NativeSubgraph<F: WitnessField> {
     name: String,
     inputs: Vec<usize>,
     outputs: Vec<usize>,
-    function: NativeSubgraphFunction,
+    function: NativeSubgraphFunction<F>,
 }
 
-impl fmt::Debug for NativeSubgraph {
+impl<F: WitnessField> fmt::Debug for NativeSubgraph<F> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("NativeSubgraph")
@@ -476,13 +476,13 @@ impl fmt::Debug for NativeSubgraph {
     }
 }
 
-impl NativeSubgraph {
+impl<F: WitnessField> NativeSubgraph<F> {
     /// Creates an infallible native replacement.
     pub fn new(
         name: impl Into<String>,
         inputs: Vec<usize>,
         outputs: Vec<usize>,
-        function: impl Fn(&[Fr], &mut [Fr]) + Send + Sync + 'static,
+        function: impl Fn(&[F], &mut [F]) + Send + Sync + 'static,
     ) -> Self {
         Self::try_new(name, inputs, outputs, move |inputs, outputs| {
             function(inputs, outputs);
@@ -495,7 +495,7 @@ impl NativeSubgraph {
         name: impl Into<String>,
         inputs: Vec<usize>,
         outputs: Vec<usize>,
-        function: impl Fn(&[Fr], &mut [Fr]) -> eyre::Result<()> + Send + Sync + 'static,
+        function: impl Fn(&[F], &mut [F]) -> eyre::Result<()> + Send + Sync + 'static,
     ) -> Self {
         Self {
             name: name.into(),
@@ -519,15 +519,15 @@ impl NativeSubgraph {
 }
 
 #[derive(Clone)]
-pub(crate) struct ResolvedNativeSubgraph {
+pub(crate) struct ResolvedNativeSubgraph<F: WitnessField> {
     pub(crate) name: String,
     pub(crate) inputs: Vec<usize>,
     pub(crate) outputs: Vec<usize>,
     pub(crate) covered: Vec<usize>,
-    pub(crate) function: NativeSubgraphFunction,
+    pub(crate) function: NativeSubgraphFunction<F>,
 }
 
-fn visit_dependencies(node: &Node, mut visit: impl FnMut(usize)) {
+fn visit_dependencies<F: WitnessField>(node: &Node<F>, mut visit: impl FnMut(usize)) {
     match node {
         Node::Op(_, left, right) => {
             visit(*left);
@@ -540,11 +540,11 @@ fn visit_dependencies(node: &Node, mut visit: impl FnMut(usize)) {
     }
 }
 
-pub(crate) fn resolve(
-    nodes: &[Node],
+pub(crate) fn resolve<F: WitnessField>(
+    nodes: &[Node<F>],
     graph_outputs: &[usize],
-    replacements: &[NativeSubgraph],
-) -> eyre::Result<Vec<ResolvedNativeSubgraph>> {
+    replacements: &[NativeSubgraph<F>],
+) -> eyre::Result<Vec<ResolvedNativeSubgraph<F>>> {
     let mut resolved = Vec::with_capacity(replacements.len());
     let mut owners = vec![None::<usize>; nodes.len()];
 
@@ -752,7 +752,7 @@ pub struct FuzzCorpusReport {
     pub cases: usize,
 }
 
-fn fuzz_inputs(input_count: usize, seed: u64) -> Vec<U256> {
+fn fuzz_inputs<F: WitnessField>(input_count: usize, seed: u64) -> Vec<U256> {
     let mut inputs = vec![U256::ZERO; input_count];
     for (index, input) in inputs.iter_mut().enumerate() {
         let mut attempt = 0_u64;
@@ -763,7 +763,7 @@ fn fuzz_inputs(input_count: usize, seed: u64) -> Vec<U256> {
             hasher.update(&(index as u64).to_le_bytes());
             hasher.update(&attempt.to_le_bytes());
             let candidate = U256::from_le_bytes::<32>(*hasher.finalize().as_bytes());
-            if candidate < M {
+            if candidate < F::M {
                 *input = candidate;
                 break;
             }
@@ -803,10 +803,10 @@ fn witness_blake3(witness: &[U256]) -> blake3::Hash {
 
 /// Pregenerates deterministic random inputs with the original graph and records only seed/hash
 /// pairs. Run this slow oracle phase once, outside the autoresearch optimization loop.
-pub fn record_fuzz_corpus(
-    original: &Graph,
+pub fn record_fuzz_corpus<F: WitnessField>(
+    original: &Graph<F>,
     config: FuzzConfig,
-    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction>>,
+    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction<F>>>,
 ) -> eyre::Result<FuzzCorpus> {
     record_fuzz_corpus_with(original, config, bbfs, |_, _| {})
 }
@@ -815,10 +815,10 @@ pub fn record_fuzz_corpus(
 ///
 /// The hook receives the stored seed, rather than its position in the corpus, so each case remains
 /// independently reproducible if the corpus is reordered or reduced.
-pub fn record_fuzz_corpus_with(
-    original: &Graph,
+pub fn record_fuzz_corpus_with<F: WitnessField>(
+    original: &Graph<F>,
     config: FuzzConfig,
-    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction>>,
+    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction<F>>>,
     mut constrain: impl FnMut(u64, &mut [U256]),
 ) -> eyre::Result<FuzzCorpus> {
     if config.cases == 0 {
@@ -831,7 +831,7 @@ pub fn record_fuzz_corpus_with(
     let mut cases = Vec::with_capacity(config.cases);
     for case in 0..config.cases {
         let seed = config.seed.wrapping_add(case as u64);
-        let inputs = finish_fuzz_inputs(fuzz_inputs(input_count, seed), seed, &mut constrain);
+        let inputs = finish_fuzz_inputs(fuzz_inputs::<F>(input_count, seed), seed, &mut constrain);
         let witness = evaluator.evaluate(&inputs).wrap_err_with(|| {
             format!("original graph failed while recording fuzz case {case}, seed {seed}")
         })?;
@@ -845,20 +845,20 @@ pub fn record_fuzz_corpus_with(
 
 /// Replays pregenerated seeds against an optimized graph and compares BLAKE3 witness hashes.
 /// The original graph is not evaluated, making this suitable for the autoresearch inner loop.
-pub fn verify_fuzz_corpus(
-    optimized: &Graph,
+pub fn verify_fuzz_corpus<F: WitnessField>(
+    optimized: &Graph<F>,
     corpus: &FuzzCorpus,
-    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction>>,
+    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction<F>>>,
 ) -> eyre::Result<FuzzCorpusReport> {
     verify_fuzz_corpus_with(optimized, corpus, bbfs, |_, _| {})
 }
 
 /// [`verify_fuzz_corpus`] with the same deterministic seed-based constraint hook used while
 /// recording.
-pub fn verify_fuzz_corpus_with(
-    optimized: &Graph,
+pub fn verify_fuzz_corpus_with<F: WitnessField>(
+    optimized: &Graph<F>,
     corpus: &FuzzCorpus,
-    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction>>,
+    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction<F>>>,
     mut constrain: impl FnMut(u64, &mut [U256]),
 ) -> eyre::Result<FuzzCorpusReport> {
     if corpus.is_empty() {
@@ -872,7 +872,7 @@ pub fn verify_fuzz_corpus_with(
         let expected_hash = blake3::Hash::from_hex(&expected.witness_blake3)
             .wrap_err_with(|| format!("invalid BLAKE3 hash in fuzz case {case}"))?;
         let inputs = finish_fuzz_inputs(
-            fuzz_inputs(input_count, expected.seed),
+            fuzz_inputs::<F>(input_count, expected.seed),
             expected.seed,
             &mut constrain,
         );
@@ -900,24 +900,25 @@ pub fn verify_fuzz_corpus_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    type Fr = crate::field::TestField;
     use crate::{
         graph::Operation,
-        init_graph,
+        init_graph_for,
         runtime::{RuntimeExpression, RuntimeFunction, RuntimeOperation, RuntimeStatement},
         serialize_graph, serialize_graph_with_runtime,
     };
     use ark_ff::Field as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn arithmetic_graph() -> Graph {
-        let nodes = vec![
+    fn arithmetic_graph() -> Graph<Fr> {
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Input(1),
             Node::Op(Operation::Add, 0, 1),
             Node::Op(Operation::Mul, 2, 2),
             Node::Op(Operation::Div, 3, 1),
         ];
-        init_graph(&serialize_graph(nodes, vec![2, 3, 4], Vec::new()).unwrap()).unwrap()
+        init_graph_for::<Fr>(&serialize_graph(nodes, vec![2, 3, 4], Vec::new()).unwrap()).unwrap()
     }
 
     #[test]
@@ -936,7 +937,7 @@ mod tests {
         }
     }
 
-    fn runtime_graph() -> Graph {
+    fn runtime_graph() -> Graph<Fr> {
         let inner = RuntimeFunction {
             name: "bigint_kernel_7".to_owned(),
             variable_count: 3,
@@ -976,7 +977,7 @@ mod tests {
                 size: 2,
             }],
         };
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Input(1),
             Node::Input(2),
@@ -999,7 +1000,7 @@ mod tests {
                 parameters: vec![0, 1, 2],
             },
         ];
-        init_graph(
+        init_graph_for::<Fr>(
             &serialize_graph_with_runtime(nodes, vec![3, 4], Vec::new(), vec![inner, outer])
                 .unwrap(),
         )
@@ -1013,7 +1014,7 @@ mod tests {
             "sum-and-square",
             vec![0, 1],
             vec![2, 3],
-            |inputs, outputs| {
+            |inputs: &[Fr], outputs: &mut [Fr]| {
                 outputs[0] = inputs[0] + inputs[1];
                 outputs[1] = outputs[0].square();
             },
@@ -1029,17 +1030,34 @@ mod tests {
         );
     }
 
-    #[test]
-    fn fuzz_seed_mapping_has_a_stable_golden_vector() {
-        let inputs = finish_fuzz_inputs(fuzz_inputs(4, 41), 41_u64, &mut |_, _| {});
+    fn fuzz_golden_vector<F: WitnessField>(third: &str) {
+        let inputs = finish_fuzz_inputs(fuzz_inputs::<F>(4, 41), 41_u64, &mut |_, _| {});
         let expected = [
             "1",
             "12582430194538003854020091743819204928138720569990892351889268536201142994086",
-            "1131272633747086338100786788918863750075083162243258060160111143945156737083",
+            third,
             "10044629985142331560893454010639311256461967596594112127128116628680634758565",
         ]
         .map(|value| value.parse::<U256>().unwrap());
         assert_eq!(inputs, expected);
+    }
+
+    #[cfg(feature = "bn254")]
+    #[test]
+    fn bn254_fuzz_seed_mapping_has_a_stable_golden_vector() {
+        fuzz_golden_vector::<crate::fields::Bn254>(
+            "1131272633747086338100786788918863750075083162243258060160111143945156737083",
+        );
+    }
+
+    /// Rejection sampling against the modulus: BN254 rejects the first third-input candidate that
+    /// BLS12-381 keeps.
+    #[cfg(feature = "bls12-381")]
+    #[test]
+    fn bls12_381_fuzz_seed_mapping_has_a_stable_golden_vector() {
+        fuzz_golden_vector::<ark_bls12_381::Fr>(
+            "23062089910551812581305166249994814889315343649631531592854441412175939758596",
+        );
     }
 
     #[test]
@@ -1049,7 +1067,7 @@ mod tests {
             "sum-and-square",
             vec![0, 1],
             vec![2, 3],
-            |inputs, outputs| {
+            |inputs: &[Fr], outputs: &mut [Fr]| {
                 outputs[0] = inputs[0] + inputs[1];
                 outputs[1] = outputs[0].square();
             },
@@ -1115,7 +1133,7 @@ mod tests {
 
     #[test]
     fn native_subgraphs_may_share_implicit_constants() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Constant(U256::ONE),
             Node::Op(Operation::Shr, 0, 1),
@@ -1128,7 +1146,7 @@ mod tests {
                 format!("shared-constant-{output}"),
                 vec![0],
                 vec![output],
-                |inputs, outputs| {
+                |inputs: &[Fr], outputs: &mut [Fr]| {
                     let value: U256 = inputs[0].into();
                     outputs[0] = Fr::from(value.bit(1));
                 },
@@ -1143,18 +1161,21 @@ mod tests {
 
     #[test]
     fn customization_rejects_a_covered_value_that_escapes() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Input(1),
             Node::Op(Operation::Add, 0, 1),
             Node::Op(Operation::Mul, 2, 2),
             Node::Op(Operation::Add, 2, 1),
         ];
-        let graph = init_graph(&serialize_graph(nodes, vec![3, 4], Vec::new()).unwrap()).unwrap();
-        let replacement =
-            NativeSubgraph::new("incomplete", vec![0, 1], vec![3], |inputs, outputs| {
-                outputs[0] = (inputs[0] + inputs[1]).square()
-            });
+        let graph =
+            init_graph_for::<Fr>(&serialize_graph(nodes, vec![3, 4], Vec::new()).unwrap()).unwrap();
+        let replacement = NativeSubgraph::new(
+            "incomplete",
+            vec![0, 1],
+            vec![3],
+            |inputs: &[Fr], outputs: &mut [Fr]| outputs[0] = (inputs[0] + inputs[1]).square(),
+        );
         let error = graph.customize(&[replacement]).err().unwrap();
         assert!(error
             .to_string()
@@ -1168,7 +1189,7 @@ mod tests {
             "wrong-on-purpose",
             vec![0, 1],
             vec![2, 3],
-            |inputs, outputs| {
+            |inputs: &[Fr], outputs: &mut [Fr]| {
                 outputs[0] = inputs[0] + inputs[1];
                 outputs[1] = outputs[0];
             },
