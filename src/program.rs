@@ -4,8 +4,8 @@ use std::{
     sync::OnceLock,
 };
 
-use ark_bn254::Fr;
-use ark_ff::{AdditiveGroup, Field};
+use crate::WitnessField;
+
 use eyre::{bail, eyre, Context as _};
 use ruint::aliases::U256;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use crate::{
         ProfileCollector, ProfileFrame, SourceNodeRange, StructuralHotspot, StructuralOccurrence,
     },
     runtime::RuntimeFunction,
-    BlackBoxFunction, M,
+    BlackBoxFunction,
 };
 
 /// Compact executable form of an optimized witness graph.
@@ -26,15 +26,15 @@ use crate::{
 /// intermediate powers as well as the final result. Constants and linear-combination coefficients
 /// share one pool, which is important for both the in-memory and serialized representation.
 #[derive(Debug, Clone)]
-pub(crate) struct Program {
-    coefficients: Vec<Fr>,
+pub(crate) struct Program<F: WitnessField> {
+    coefficients: Vec<F>,
     instructions: Vec<Instruction>,
     linear3: Vec<[(u32, u32); 3]>,
     linear4: Vec<[(u32, u32); 4]>,
     black_boxes: Vec<BlackBoxInstruction>,
-    native_subgraphs: Vec<NativeInstruction>,
+    native_subgraphs: Vec<NativeInstruction<F>>,
     runtime_functions: Vec<RuntimeFunction>,
-    native_runtime_functions: Vec<NativeRuntimeFunction>,
+    native_runtime_functions: Vec<NativeRuntimeFunction<F>>,
     native_runtime_bindings: Vec<Vec<usize>>,
     runtime_calls: Vec<RuntimeCallInstruction>,
     runtime_call_count: usize,
@@ -60,28 +60,28 @@ struct ProgramSourceMap {
 }
 
 #[derive(Default)]
-pub(crate) struct EvaluationWorkspace {
-    values: Vec<Fr>,
-    inverses: Vec<Fr>,
-    inversion_scratch: Vec<Fr>,
-    black_box_parameters: Vec<Fr>,
-    native_inputs: Vec<Fr>,
-    native_outputs: Vec<Fr>,
-    runtime_parameters: Vec<Fr>,
-    runtime_results: Vec<Vec<Fr>>,
+pub(crate) struct EvaluationWorkspace<F: WitnessField> {
+    values: Vec<F>,
+    inverses: Vec<F>,
+    inversion_scratch: Vec<F>,
+    black_box_parameters: Vec<F>,
+    native_inputs: Vec<F>,
+    native_outputs: Vec<F>,
+    runtime_parameters: Vec<F>,
+    runtime_results: Vec<Vec<F>>,
     runtime_ready: Vec<bool>,
     bit_cache: Vec<U256>,
     outputs: Vec<U256>,
 }
 
-impl EvaluationWorkspace {
+impl<F: WitnessField> EvaluationWorkspace<F> {
     pub(crate) fn outputs(&self) -> &[U256] {
         &self.outputs
     }
 }
 
-pub(crate) struct BoundBlackBoxes {
-    functions: Vec<BlackBoxFunction>,
+pub(crate) struct BoundBlackBoxes<F: WitnessField> {
+    functions: Vec<BlackBoxFunction<F>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,17 +128,17 @@ struct BlackBoxInstruction {
 }
 
 #[derive(Clone)]
-struct NativeInstruction {
+struct NativeInstruction<F: WitnessField> {
     name: String,
     inputs: Vec<u32>,
     output_count: usize,
-    function: NativeSubgraphFunction,
+    function: NativeSubgraphFunction<F>,
 }
 
-impl std::fmt::Debug for NativeInstruction {
+impl<F: WitnessField> std::fmt::Debug for NativeInstruction<F> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("NativeInstruction")
+            .debug_struct("NativeInstruction<F>")
             .field("name", &self.name)
             .field("inputs", &self.inputs)
             .field("output_count", &self.output_count)
@@ -180,8 +180,8 @@ pub(crate) struct PreparedProgram {
 }
 
 #[derive(Default)]
-struct LinearSpec {
-    terms: Vec<(usize, Fr)>,
+struct LinearSpec<F> {
+    terms: Vec<(usize, F)>,
     skip: Vec<usize>,
 }
 
@@ -246,7 +246,7 @@ fn check_reference(node: usize, reference: usize) -> eyre::Result<()> {
     Ok(())
 }
 
-fn validate_graph(nodes: &[Node], outputs: &[usize]) -> eyre::Result<()> {
+fn validate_graph<F: WitnessField>(nodes: &[Node<F>], outputs: &[usize]) -> eyre::Result<()> {
     for (index, node) in nodes.iter().enumerate() {
         match node {
             Node::Op(_, left, right) => {
@@ -274,14 +274,14 @@ fn validate_graph(nodes: &[Node], outputs: &[usize]) -> eyre::Result<()> {
     Ok(())
 }
 
-fn add_linear_terms(
+fn add_linear_terms<F: WitnessField>(
     index: usize,
-    sign: Fr,
-    nodes: &[Node],
+    sign: F,
+    nodes: &[Node<F>],
     uses: &[usize],
     outputs: &HashSet<usize>,
     opaque: &[bool],
-    spec: &mut LinearSpec,
+    spec: &mut LinearSpec<F>,
 ) {
     // Large generated graphs can contain very deep single-use addition chains. Keep this traversal
     // iterative so valid legacy or fused input cannot overflow the Rust call stack during init.
@@ -317,14 +317,14 @@ fn add_linear_terms(
     }
 }
 
-fn add_linear_leaf(
+fn add_linear_leaf<F: WitnessField>(
     index: usize,
-    sign: Fr,
-    nodes: &[Node],
+    sign: F,
+    nodes: &[Node<F>],
     uses: &[usize],
     outputs: &HashSet<usize>,
     opaque: &[bool],
-    spec: &mut LinearSpec,
+    spec: &mut LinearSpec<F>,
 ) {
     if !opaque[index] && uses[index] == 1 && !outputs.contains(&index) {
         if let Node::Op(Operation::Mul, left, right) = nodes[index] {
@@ -342,13 +342,13 @@ fn add_linear_leaf(
                 (Node::Constant(coefficient), _) => {
                     spec.skip.push(index);
                     spec.terms
-                        .push((right, sign * Fr::new((*coefficient).into())));
+                        .push((right, sign * F::from_canonical(*coefficient)));
                     return;
                 }
                 (_, Node::Constant(coefficient)) => {
                     spec.skip.push(index);
                     spec.terms
-                        .push((left, sign * Fr::new((*coefficient).into())));
+                        .push((left, sign * F::from_canonical(*coefficient)));
                     return;
                 }
                 _ => {}
@@ -358,12 +358,12 @@ fn add_linear_leaf(
     spec.terms.push((index, sign));
 }
 
-fn linear_specs(
-    nodes: &[Node],
+fn linear_specs<F: WitnessField>(
+    nodes: &[Node<F>],
     outputs: &[usize],
     uses: &[usize],
     opaque: &[bool],
-) -> (Vec<Option<LinearSpec>>, Vec<bool>) {
+) -> (Vec<Option<LinearSpec<F>>>, Vec<bool>) {
     let output_set = outputs.iter().copied().collect::<HashSet<_>>();
     let mut sole_user = vec![None; nodes.len()];
     for (index, node) in nodes.iter().enumerate() {
@@ -406,7 +406,7 @@ fn linear_specs(
         let mut spec = LinearSpec::default();
         add_linear_terms(
             index,
-            Fr::from(1_u64),
+            F::from(1_u64),
             nodes,
             uses,
             &output_set,
@@ -423,9 +423,9 @@ fn linear_specs(
     (specs, skip)
 }
 
-fn intern_coefficient(
-    value: Fr,
-    coefficients: &mut Vec<Fr>,
+fn intern_coefficient<F: WitnessField>(
+    value: F,
+    coefficients: &mut Vec<F>,
     indices: &mut BTreeMap<[u8; 32], usize>,
 ) -> usize {
     let key = fr_bytes(value);
@@ -443,7 +443,7 @@ fn narrow_id(value: usize, kind: &str) -> eyre::Result<u32> {
     u32::try_from(value).map_err(|_| eyre!("{kind} {value} does not fit the compact program"))
 }
 
-fn evaluate_int_div_pow2(value: U256, shift: u8, remainder: bool) -> Fr {
+fn evaluate_int_div_pow2<F: WitnessField>(value: U256, shift: u8, remainder: bool) -> F {
     let result = if remainder {
         if shift == 0 {
             U256::ZERO
@@ -460,18 +460,18 @@ fn evaluate_int_div_pow2(value: U256, shift: u8, remainder: bool) -> Fr {
     } else {
         value >> usize::from(shift)
     };
-    Fr::new(result.into())
+    F::from_canonical(result)
 }
 
 /// Compiles nodes into the runtime program. `division_node_batches` refers to ranges in `nodes`
 /// produced by `prepare_evaluation`; pass an empty slice for a program that is only serialized.
 #[cfg(test)]
-pub(crate) fn compile(
-    nodes: &[Node],
+pub(crate) fn compile<F: WitnessField>(
+    nodes: &[Node<F>],
     outputs: &[usize],
     division_node_batches: &[Range<usize>],
     runtime_functions: Vec<RuntimeFunction>,
-) -> eyre::Result<Program> {
+) -> eyre::Result<Program<F>> {
     compile_internal(
         nodes,
         outputs,
@@ -483,21 +483,21 @@ pub(crate) fn compile(
 }
 
 /// Compiles directly to the on-disk form without retaining process-local profiling provenance.
-pub(crate) fn compile_for_serialization(
-    nodes: &[Node],
+pub(crate) fn compile_for_serialization<F: WitnessField>(
+    nodes: &[Node<F>],
     outputs: &[usize],
     runtime_functions: Vec<RuntimeFunction>,
-) -> eyre::Result<Program> {
+) -> eyre::Result<Program<F>> {
     compile_internal(nodes, outputs, &[], runtime_functions, &[], false)
 }
 
-pub(crate) fn compile_with_native(
-    nodes: &[Node],
+pub(crate) fn compile_with_native<F: WitnessField>(
+    nodes: &[Node<F>],
     outputs: &[usize],
     division_node_batches: &[Range<usize>],
     runtime_functions: Vec<RuntimeFunction>,
-    replacements: &[ResolvedNativeSubgraph],
-) -> eyre::Result<Program> {
+    replacements: &[ResolvedNativeSubgraph<F>],
+) -> eyre::Result<Program<F>> {
     compile_internal(
         nodes,
         outputs,
@@ -508,14 +508,14 @@ pub(crate) fn compile_with_native(
     )
 }
 
-fn compile_internal(
-    nodes: &[Node],
+fn compile_internal<F: WitnessField>(
+    nodes: &[Node<F>],
     outputs: &[usize],
     division_node_batches: &[Range<usize>],
     runtime_functions: Vec<RuntimeFunction>,
-    replacements: &[ResolvedNativeSubgraph],
+    replacements: &[ResolvedNativeSubgraph<F>],
     retain_source_map: bool,
-) -> eyre::Result<Program> {
+) -> eyre::Result<Program<F>> {
     validate_graph(nodes, outputs)?;
 
     let mut native_owner = vec![None; nodes.len()];
@@ -736,7 +736,7 @@ fn compile_internal(
                     }
                     Node::Constant(value) => Instruction::Constant(narrow_id(
                         intern_coefficient(
-                            Fr::new((*value).into()),
+                            F::from_canonical(*value),
                             &mut coefficients,
                             &mut coefficient_indices,
                         ),
@@ -929,7 +929,7 @@ fn compile_internal(
     Ok(program)
 }
 
-impl Program {
+impl<F: WitnessField> Program<F> {
     fn instruction_output_count(&self, instruction: &Instruction) -> usize {
         match instruction {
             Instruction::Pow5(_) => 3,
@@ -1353,7 +1353,7 @@ impl Program {
 
     pub(crate) fn with_native_runtime_functions(
         mut self,
-        functions: Vec<NativeRuntimeFunction>,
+        functions: Vec<NativeRuntimeFunction<F>>,
     ) -> eyre::Result<Self> {
         for function in &functions {
             if function.name().is_empty() {
@@ -1396,8 +1396,8 @@ impl Program {
 
     pub(crate) fn bind_black_boxes(
         &self,
-        bbfs: Option<&HashMap<String, BlackBoxFunction>>,
-    ) -> eyre::Result<BoundBlackBoxes> {
+        bbfs: Option<&HashMap<String, BlackBoxFunction<F>>>,
+    ) -> eyre::Result<BoundBlackBoxes<F>> {
         if self.black_boxes.is_empty() {
             return Ok(BoundBlackBoxes {
                 functions: Vec::new(),
@@ -2134,7 +2134,7 @@ impl Program {
     pub(crate) fn evaluate(
         &self,
         inputs: &[U256],
-        bbfs: Option<&HashMap<String, BlackBoxFunction>>,
+        bbfs: Option<&HashMap<String, BlackBoxFunction<F>>>,
     ) -> eyre::Result<Vec<U256>> {
         let mut workspace = EvaluationWorkspace::default();
         self.evaluate_with_workspace::<false>(inputs, bbfs, None, &mut workspace, None)?;
@@ -2144,8 +2144,8 @@ impl Program {
     pub(crate) fn evaluate_prepared(
         &self,
         inputs: &[U256],
-        black_boxes: &BoundBlackBoxes,
-        workspace: &mut EvaluationWorkspace,
+        black_boxes: &BoundBlackBoxes<F>,
+        workspace: &mut EvaluationWorkspace<F>,
     ) -> eyre::Result<()> {
         self.evaluate_with_workspace::<false>(inputs, None, Some(black_boxes), workspace, None)
     }
@@ -2153,8 +2153,8 @@ impl Program {
     pub(crate) fn evaluate_prepared_profiled(
         &self,
         inputs: &[U256],
-        black_boxes: &BoundBlackBoxes,
-        workspace: &mut EvaluationWorkspace,
+        black_boxes: &BoundBlackBoxes<F>,
+        workspace: &mut EvaluationWorkspace<F>,
         profile: &mut ProfileCollector,
     ) -> eyre::Result<()> {
         self.evaluate_with_workspace::<true>(
@@ -2169,11 +2169,18 @@ impl Program {
     fn evaluate_with_workspace<const PROFILED: bool>(
         &self,
         inputs: &[U256],
-        bbfs: Option<&HashMap<String, BlackBoxFunction>>,
-        bound_black_boxes: Option<&BoundBlackBoxes>,
-        workspace: &mut EvaluationWorkspace,
+        bbfs: Option<&HashMap<String, BlackBoxFunction<F>>>,
+        bound_black_boxes: Option<&BoundBlackBoxes<F>>,
+        workspace: &mut EvaluationWorkspace<F>,
         mut profile: Option<&mut ProfileCollector>,
     ) -> eyre::Result<()> {
+        if inputs.len() < self.input_count {
+            bail!(
+                "witness input buffer has {} values, but the graph reads {}",
+                inputs.len(),
+                self.input_count
+            );
+        }
         let EvaluationWorkspace {
             values,
             inverses,
@@ -2272,9 +2279,7 @@ impl Program {
                 None
             };
             match &self.instructions[instruction_index] {
-                Instruction::Input(input) => values.push(Fr::new(
-                    inputs.get(*input).copied().unwrap_or(U256::MAX).into(),
-                )),
+                Instruction::Input(input) => values.push(F::from_u256_reduced(inputs[*input])),
                 Instruction::Constant(coefficient) => {
                     values.push(self.coefficients[*coefficient as usize])
                 }
@@ -2301,19 +2306,19 @@ impl Program {
                 }
                 Instruction::CacheBits { source, cache } => {
                     bit_cache[*cache as usize] = values[*source as usize].into();
-                    values.push(Fr::ZERO);
+                    values.push(F::ZERO);
                 }
                 Instruction::BitExtract { cache, bit, .. } => {
                     values.push(if bit_cache[*cache as usize].bit(*bit as usize) {
-                        Fr::ONE
+                        F::ONE
                     } else {
-                        Fr::ZERO
+                        F::ZERO
                     });
                 }
                 Instruction::Linear3(linear) => {
                     let terms = &self.linear3[*linear as usize];
                     let [(a, ca), (b, cb), (c, cc)] = terms;
-                    values.push(Fr::sum_of_products(
+                    values.push(F::sum_of_products(
                         &[
                             values[*a as usize],
                             values[*b as usize],
@@ -2329,7 +2334,7 @@ impl Program {
                 Instruction::Linear4(linear) => {
                     let terms = &self.linear4[*linear as usize];
                     let [(a, ca), (b, cb), (c, cc), (d, cd)] = terms;
-                    values.push(Fr::sum_of_products(
+                    values.push(F::sum_of_products(
                         &[
                             values[*a as usize],
                             values[*b as usize],
@@ -2369,7 +2374,7 @@ impl Program {
                     native_inputs.clear();
                     native_inputs.extend(native.inputs.iter().map(|&value| values[value as usize]));
                     native_outputs.clear();
-                    native_outputs.resize(native.output_count, Fr::from(0_u64));
+                    native_outputs.resize(native.output_count, F::from(0_u64));
                     (native.function)(native_inputs, native_outputs)
                         .wrap_err_with(|| format!("native subgraph {:?} failed", native.name))?;
                     values.extend_from_slice(native_outputs);
@@ -2411,7 +2416,7 @@ impl Program {
                             .map(|&value| values[value as usize]),
                     );
                     let output_start = values.len();
-                    values.resize(output_start + runtime_call.output_count, Fr::ZERO);
+                    values.resize(output_start + runtime_call.output_count, F::ZERO);
                     crate::runtime::evaluate_into(
                         &self.runtime_functions,
                         &self.native_runtime_functions,
@@ -2789,10 +2794,10 @@ impl Program {
             .into_iter()
             .map(|bytes| {
                 let value = U256::from_le_bytes(bytes);
-                if value >= M {
+                if value >= F::M {
                     bail!("program coefficient is not a canonical field element");
                 }
-                Ok(Fr::new(value.into()))
+                Ok(F::from_canonical(value))
             })
             .collect::<eyre::Result<Vec<_>>>()?;
         let program = Self {
@@ -2916,8 +2921,8 @@ impl Program {
     }
 
     /// Rebuilds a semantically equivalent Node DAG for the public compatibility fields. Runtime
-    /// evaluation continues to use the compact Program after this DAG has been prepared/recompiled.
-    pub(crate) fn to_nodes(&self) -> eyre::Result<(Vec<Node>, Vec<usize>)> {
+    /// evaluation continues to use the compact Program<F> after this DAG has been prepared/recompiled.
+    pub(crate) fn to_nodes(&self) -> eyre::Result<(Vec<Node<F>>, Vec<usize>)> {
         self.validate()?;
         // Materialize the coefficient pool once. Reusing these nodes avoids turning every
         // linear-combination term into its own 32-byte public `MontConstant` allocation.
@@ -2930,7 +2935,7 @@ impl Program {
         let coefficient_nodes = (0..self.coefficients.len()).collect::<Vec<_>>();
         let mut value_nodes = Vec::with_capacity(self.value_count);
         for instruction in &self.instructions {
-            let push = |node: Node, nodes: &mut Vec<Node>| {
+            let push = |node: Node<F>, nodes: &mut Vec<Node<F>>| {
                 let index = nodes.len();
                 nodes.push(node);
                 index
@@ -2995,8 +3000,8 @@ impl Program {
                 Instruction::BitExtract {
                     dependency, bit, ..
                 } => {
-                    let shift = push(Node::MontConstant(Fr::from(*bit as u64)), &mut nodes);
-                    let mask = push(Node::MontConstant(Fr::from(1_u64)), &mut nodes);
+                    let shift = push(Node::MontConstant(F::from(*bit as u64)), &mut nodes);
+                    let mask = push(Node::MontConstant(F::from(1_u64)), &mut nodes);
                     let shifted = push(
                         Node::Op(Operation::Shr, value_nodes[*dependency as usize], shift),
                         &mut nodes,
@@ -3082,7 +3087,7 @@ impl Program {
                     remainder,
                 } => {
                     let divisor = push(
-                        Node::MontConstant(Fr::new((U256::ONE << usize::from(*shift)).into())),
+                        Node::MontConstant(F::from_canonical(U256::ONE << usize::from(*shift))),
                         &mut nodes,
                     );
                     value_nodes.push(push(
@@ -3138,11 +3143,11 @@ fn source_ranges(nodes: impl IntoIterator<Item = usize>) -> Vec<SourceNodeRange>
     ranges
 }
 
-fn expand_linear<const N: usize>(
+fn expand_linear<const N: usize, F: WitnessField>(
     terms: &[(u32, u32); N],
     coefficient_nodes: &[usize],
     value_nodes: &[usize],
-    nodes: &mut Vec<Node>,
+    nodes: &mut Vec<Node<F>>,
 ) -> usize {
     let mut products = Vec::with_capacity(N);
     for &(value, coefficient) in terms {
@@ -3163,7 +3168,7 @@ fn expand_linear<const N: usize>(
     result
 }
 
-fn fr_bytes(value: Fr) -> [u8; 32] {
+fn fr_bytes<F: WitnessField>(value: F) -> [u8; 32] {
     let value: U256 = value.into();
     value.to_le_bytes()
 }
@@ -3171,6 +3176,8 @@ fn fr_bytes(value: Fr) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    type Fr = crate::field::TestField;
+    const M: U256 = <Fr as crate::WitnessField>::M;
     use crate::runtime::{RuntimeExpression, RuntimeFunction, RuntimeStatement};
 
     #[test]
@@ -3191,7 +3198,7 @@ mod tests {
                 size: 2,
             }],
         };
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Input(1),
             Node::RuntimeCall {
@@ -3232,7 +3239,7 @@ mod tests {
         let expected = original.evaluate(&inputs, None).unwrap();
         assert_eq!(prepared.evaluate(&inputs, None).unwrap(), expected);
         let (prepared_nodes, prepared_outputs) = prepared.to_nodes().unwrap();
-        let round_tripped = crate::init_graph(
+        let round_tripped = crate::init_graph_for::<Fr>(
             &crate::serialize_graph_with_runtime(
                 prepared_nodes,
                 prepared_outputs,
@@ -3247,7 +3254,7 @@ mod tests {
 
     #[test]
     fn repeated_single_use_bit_extractions_share_a_canonical_cache() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Constant(U256::ZERO),
             Node::Constant(U256::from(1_u64)),
@@ -3300,7 +3307,7 @@ mod tests {
 
     #[test]
     fn power_of_two_integer_ops_are_lowered_to_shifts_and_masks() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Constant(U256::from(8_u64)),
             Node::Constant(U256::from(7_u64)),
@@ -3333,7 +3340,7 @@ mod tests {
 
     #[test]
     fn compact_program_schedules_divisions_without_recompiling() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Input(1),
             Node::Input(2),
@@ -3376,7 +3383,7 @@ mod tests {
 
     #[test]
     fn fused_program_round_trips_and_preserves_intermediate_pow_outputs() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Input(1),
             Node::MontConstant(Fr::from(7_u64)),
@@ -3403,7 +3410,7 @@ mod tests {
             .unwrap()
             .into_prepared()
             .unwrap();
-        let decoded = Program::from_prepared(prepared, runtime_functions).unwrap();
+        let decoded = Program::<Fr>::from_prepared(prepared, runtime_functions).unwrap();
         let inputs = [U256::from(3_u64), U256::from(2_u64)];
         assert_eq!(
             crate::graph::evaluate(&nodes, &inputs, &outputs, None).unwrap(),
@@ -3420,13 +3427,13 @@ mod tests {
 
     #[test]
     fn prepared_program_rejects_forward_references_and_noncanonical_coefficients() {
-        let program = compile(&[Node::Input(0)], &[0], &[], Vec::new())
+        let program = compile::<Fr>(&[Node::Input(0)], &[0], &[], Vec::new())
             .unwrap()
             .prepare_evaluation()
             .unwrap();
         let (mut invalid_reference, runtime_functions) = program.into_prepared().unwrap();
         invalid_reference.instructions[0] = Instruction::Square(0);
-        assert!(Program::from_prepared(invalid_reference, runtime_functions).is_err());
+        assert!(Program::<Fr>::from_prepared(invalid_reference, runtime_functions).is_err());
 
         let program = compile(
             &[Node::MontConstant(Fr::from(1_u64))],
@@ -3439,12 +3446,12 @@ mod tests {
         .unwrap();
         let (mut invalid_coefficient, runtime_functions) = program.into_prepared().unwrap();
         invalid_coefficient.coefficients[0] = M.to_le_bytes();
-        assert!(Program::from_prepared(invalid_coefficient, runtime_functions).is_err());
+        assert!(Program::<Fr>::from_prepared(invalid_coefficient, runtime_functions).is_err());
     }
 
     #[test]
     fn linear_fusion_keeps_an_aliased_constant_term() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::MontConstant(Fr::from(3_u64)),
             Node::Input(0),
             Node::Input(1),
@@ -3463,7 +3470,7 @@ mod tests {
 
     #[test]
     fn pow5_does_not_consume_a_linear_fusion_term() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::MontConstant(Fr::from(3_u64)),
             Node::Op(Operation::Mul, 0, 0),
             Node::Op(Operation::Mul, 1, 1),
@@ -3484,7 +3491,7 @@ mod tests {
 
     #[test]
     fn deep_linear_chain_compiles_without_recursion() {
-        let mut nodes = vec![Node::Input(0)];
+        let mut nodes: Vec<Node<Fr>> = vec![Node::Input(0)];
         for _ in 0..30_000 {
             let previous = nodes.len() - 1;
             nodes.push(Node::Op(Operation::Add, previous, 0));
@@ -3496,7 +3503,7 @@ mod tests {
             .unwrap()
             .into_prepared()
             .unwrap();
-        let decoded = Program::from_prepared(prepared, runtime_functions).unwrap();
+        let decoded = Program::<Fr>::from_prepared(prepared, runtime_functions).unwrap();
         let (expanded, expanded_outputs) = decoded.to_nodes().unwrap();
         compile(&expanded, &expanded_outputs, &[], Vec::new()).unwrap();
     }

@@ -4,11 +4,19 @@ mod common;
 
 use std::path::PathBuf;
 
-use circom_witness_graph_builder::generate_witness_graph_from_file;
+use circom_witness_graph_builder::{
+    generate_witness_graph_from_file_with_options, CircomPrime, GraphBuildOptions,
+};
 use circom_witness_rs::{calculate_witness, init_graph};
 use ruint::aliases::U256;
 
 use common::{assert_witnesses_equal, circom_inputs, wasm_witness, world_id_black_box_functions};
+
+const BN254: GraphBuildOptions = GraphBuildOptions {
+    prime: CircomPrime::Bn128,
+    use_o1: false,
+    compression_level: circom_witness_graph_builder::DEFAULT_GRAPH_COMPRESSION_LEVEL,
+};
 
 const INPUT_JSON: &str = include_str!("../../tests/fixtures/world_id_oprf_query_input.json");
 const EXPECTED_Q: [&str; 2] = [
@@ -35,8 +43,12 @@ fn world_id_oprf_query_wasm_and_rust_witnesses_are_identical() {
         assert_eq!(wasm_witness[index + 1], expected);
     }
 
-    let graph_bytes =
-        generate_witness_graph_from_file(&circuit, std::slice::from_ref(&circom_root)).unwrap();
+    let graph_bytes = generate_witness_graph_from_file_with_options(
+        &circuit,
+        std::slice::from_ref(&circom_root),
+        BN254,
+    )
+    .unwrap();
     let graph = init_graph(&graph_bytes).unwrap();
     let functions = world_id_black_box_functions();
     let rust_witness =

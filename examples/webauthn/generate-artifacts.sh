@@ -37,7 +37,7 @@ fi
 
 if [[ "$mode" == "all" || "$mode" == "graph" ]]; then
   cargo run --release --manifest-path "$repo_root/Cargo.toml" \
-    -p circom-witness-graph-builder -- --O1 \
+    -p circom-witness-graph-builder --features bn254 -- --prime bn128 --O1 \
     "$circuit" "$output_dir/webauthn.graph"
 fi
 

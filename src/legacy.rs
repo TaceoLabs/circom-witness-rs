@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     graph::{Node, Operation},
-    HashSignalInfo,
+    HashSignalInfo, WitnessField,
 };
 
 fn ark_se<S, A: CanonicalSerialize>(value: &A, serializer: S) -> Result<S::Ok, S::Error>
@@ -98,14 +98,15 @@ enum LegacyNode {
     BBF(String, Vec<usize>),
 }
 
-impl From<LegacyNode> for Node {
-    fn from(node: LegacyNode) -> Self {
-        match node {
-            LegacyNode::Input(index) => Self::Input(index),
-            LegacyNode::Constant(value) => Self::Constant(value),
-            LegacyNode::MontConstant(value) => Self::MontConstant(value),
-            LegacyNode::Op(operation, left, right) => Self::Op(operation.into(), left, right),
-            LegacyNode::BBF(name, parameters) => Self::BBF(name, parameters),
+impl LegacyNode {
+    /// Only valid when `F` is BN254, the one field legacy graphs were ever built for.
+    fn into_node<F: WitnessField>(self) -> Node<F> {
+        match self {
+            Self::Input(index) => Node::Input(index),
+            Self::Constant(value) => Node::Constant(value),
+            Self::MontConstant(value) => Node::MontConstant(F::from_canonical(value.into())),
+            Self::Op(operation, left, right) => Node::Op(operation.into(), left, right),
+            Self::BBF(name, parameters) => Node::BBF(name, parameters),
         }
     }
 }
@@ -127,12 +128,18 @@ impl From<LegacyHashSignalInfo> for HashSignalInfo {
     }
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> eyre::Result<(Vec<Node>, Vec<usize>, Vec<HashSignalInfo>)> {
+#[allow(clippy::type_complexity)]
+pub(crate) fn decode<F: WitnessField>(
+    bytes: &[u8],
+) -> eyre::Result<(Vec<Node<F>>, Vec<usize>, Vec<HashSignalInfo>)> {
+    if F::FIELD_ID != <Fr as WitnessField>::FIELD_ID {
+        return Err(crate::unversioned_graph_field_error::<F>());
+    }
     let (nodes, signals, input_mapping): (Vec<LegacyNode>, Vec<usize>, Vec<LegacyHashSignalInfo>) =
         postcard::from_bytes(bytes).wrap_err("failed to decode v0.3.0-or-earlier witness graph")?;
 
     Ok((
-        nodes.into_iter().map(Node::from).collect(),
+        nodes.into_iter().map(LegacyNode::into_node).collect(),
         signals,
         input_mapping
             .into_iter()
@@ -190,7 +197,7 @@ mod tests {
         }];
         let bytes = postcard::to_stdvec(&(&legacy_nodes, &signals, &mapping)).unwrap();
 
-        let (nodes, decoded_signals, decoded_mapping) = decode(&bytes).unwrap();
+        let (nodes, decoded_signals, decoded_mapping) = decode::<Fr>(&bytes).unwrap();
 
         assert_eq!(decoded_signals, signals);
         assert_eq!(nodes.len(), legacy_nodes.len());

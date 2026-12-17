@@ -75,7 +75,7 @@ hot path.
 Run the extension against the independently generated WTNS:
 
 ```shell
-cargo run --release --example webauthn -- \
+cargo run --release --features bn254 --example webauthn -- \
   --graph target/webauthn/webauthn.graph \
   --reference target/webauthn/reference.wtns \
   --reference-only \
@@ -113,7 +113,7 @@ The cached-reference mode is fast, but it is only a single regression fixture. G
 seed/BLAKE3 corpus once with the original portable graph, outside the autoresearch loop:
 
 ```shell
-cargo run --release --example webauthn -- \
+cargo run --release --features bn254 --example webauthn -- \
   --graph target/webauthn/webauthn.graph \
   --reference target/webauthn/reference.wtns \
   --reference-only \
@@ -130,7 +130,7 @@ for this example is checked in as [`fuzz-corpus.json`](fuzz-corpus.json) and is 
 Every autoresearch iteration then evaluates only the optimized graph:
 
 ```shell
-cargo run --release --example webauthn -- \
+cargo run --release --features bn254 --example webauthn -- \
   --graph target/webauthn/webauthn.graph \
   --reference target/webauthn/reference.wtns \
   --reference-only \
@@ -165,7 +165,7 @@ ID, generated name, argument-size vector, arena size, result size, and outcome c
 To produce the flamegraph-like, LLM-oriented profile after applying the WebAuthn overlay:
 
 ```shell
-cargo run --release --example webauthn -- \
+cargo run --release --features bn254 --example webauthn -- \
   --graph target/webauthn/webauthn.graph \
   --reference target/webauthn/reference.wtns \
   --reference-only \

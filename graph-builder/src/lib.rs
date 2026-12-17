@@ -23,18 +23,52 @@ use circom_witness_rs::{
     graph::{self, Node, Operation},
     runtime::{RuntimeExpression, RuntimeFunction, RuntimeOperation, RuntimeStatement},
     serialize_graph_with_runtime_and_compression, validate_graph_compression_level, HashSignalInfo,
-    M,
+    WitnessField,
 };
 
 pub use circom_witness_rs::DEFAULT_GRAPH_COMPRESSION_LEVEL;
 
 const CIRCOM_VERSION: &str = "2.2.2";
 
+/// A Circom prime (`circom --prime <name>`) that graphs can be built for.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CircomPrime {
+    /// BN254's scalar field (Circom's own default prime). Requires the `bn254` feature.
+    Bn128,
+    /// BLS12-381's scalar field, the default. Requires the `bls12-381` feature.
+    #[default]
+    Bls12381,
+}
+
+impl CircomPrime {
+    /// Circom's name for this prime.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bn128 => "bn128",
+            Self::Bls12381 => "bls12381",
+        }
+    }
+}
+
+impl std::str::FromStr for CircomPrime {
+    type Err = eyre::Report;
+
+    fn from_str(name: &str) -> Result<Self> {
+        match name {
+            "bn128" => Ok(Self::Bn128),
+            "bls12381" => Ok(Self::Bls12381),
+            other => bail!("unsupported Circom prime {other:?}; expected bn128 or bls12381"),
+        }
+    }
+}
+
 /// Options applied while compiling and serializing a witness graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphBuildOptions {
     /// Use Circom's O1 witness-to-signal mapping instead of the default O2 mapping.
     pub use_o1: bool,
+    /// The prime the circuit is compiled for. The graph records it and loads only as that field.
+    pub prime: CircomPrime,
     /// Zstandard compression level for the generated artifact.
     ///
     /// Level 19 is the size-oriented default. Negative levels favor graph-load latency at the cost
@@ -46,14 +80,15 @@ impl Default for GraphBuildOptions {
     fn default() -> Self {
         Self {
             use_o1: false,
+            prime: CircomPrime::default(),
             compression_level: DEFAULT_GRAPH_COMPRESSION_LEVEL,
         }
     }
 }
 
 #[derive(Default)]
-struct GraphBuilder {
-    nodes: Vec<Node>,
+struct GraphBuilder<F: WitnessField> {
+    nodes: Vec<Node<F>>,
     values: Vec<U256>,
     constant: Vec<bool>,
     next_runtime_call: usize,
@@ -70,8 +105,8 @@ impl fmt::Display for NeedsRuntime {
 
 impl std::error::Error for NeedsRuntime {}
 
-impl GraphBuilder {
-    fn push(&mut self, node: Node, value: U256, constant: bool) -> usize {
+impl<F: WitnessField> GraphBuilder<F> {
+    fn push(&mut self, node: Node<F>, value: U256, constant: bool) -> usize {
         let index = self.nodes.len();
         self.nodes.push(node);
         self.values.push(value);
@@ -90,15 +125,15 @@ impl GraphBuilder {
     fn op(&mut self, operation: Operation, a: usize, b: usize) -> usize {
         let constant = self.constant[a] && self.constant[b];
         let value = if constant {
-            operation.eval(self.values[a], self.values[b])
+            operation.eval::<F>(self.values[a], self.values[b])
         } else {
-            rand::thread_rng().gen::<U256>() % M
+            rand::thread_rng().gen::<U256>() % F::M
         };
         self.push(Node::Op(operation, a, b), value, constant)
     }
 
     fn black_box(&mut self, name: String, params: Vec<usize>) -> usize {
-        let value = rand::thread_rng().gen::<U256>() % M;
+        let value = rand::thread_rng().gen::<U256>() % F::M;
         self.push(Node::BBF(name, params), value, false)
     }
 
@@ -114,7 +149,7 @@ impl GraphBuilder {
         self.next_runtime_call += 1;
         (0..output_count)
             .map(|output| {
-                let value = rand::thread_rng().gen::<U256>() % M;
+                let value = rand::thread_rng().gen::<U256>() % F::M;
                 self.push(
                     Node::RuntimeCall {
                         function,
@@ -198,9 +233,12 @@ enum Flow {
 
 type TemplateBranchSide = (Flow, Vec<Option<usize>>, HashMap<usize, Option<usize>>);
 
-struct Interpreter<'a> {
+/// Graph nodes, witness signal node IDs, and the portable runtime function table.
+type BuiltGraph<F> = (Vec<Node<F>>, Vec<usize>, Vec<RuntimeFunction>);
+
+struct Interpreter<'a, F: WitnessField> {
     circuit: &'a Circuit,
-    graph: GraphBuilder,
+    graph: GraphBuilder<F>,
     constants: Vec<usize>,
     signals: Vec<Option<usize>>,
     components: Vec<Option<Component>>,
@@ -210,13 +248,14 @@ struct Interpreter<'a> {
     zero: usize,
 }
 
-impl<'a> Interpreter<'a> {
+impl<'a, F: WitnessField> Interpreter<'a, F> {
     fn new(circuit: &'a Circuit) -> Result<Self> {
         let producer = &circuit.c_producer;
-        if producer.prime_str != "bn128" {
+        if producer.prime_str != F::PRIME_NAME {
             bail!(
-                "only Circom's bn128 field is supported, got {}",
-                producer.prime_str
+                "circuit was compiled for Circom's {} field, expected {}",
+                producer.prime_str,
+                F::PRIME_NAME
             );
         }
 
@@ -238,7 +277,7 @@ impl<'a> Interpreter<'a> {
         let constants = producer
             .field_tracking
             .iter()
-            .map(|value| parse_field_constant(value).map(|value| graph.constant(value)))
+            .map(|value| parse_field_constant::<F>(value).map(|value| graph.constant(value)))
             .collect::<Result<Vec<_>>>()?;
 
         Ok(Self {
@@ -254,7 +293,7 @@ impl<'a> Interpreter<'a> {
         })
     }
 
-    fn build(mut self) -> Result<(Vec<Node>, Vec<usize>, Vec<RuntimeFunction>)> {
+    fn build(mut self) -> Result<BuiltGraph<F>> {
         let main_template = self
             .circuit
             .templates
@@ -1309,27 +1348,27 @@ fn operation_from_circom(operation: &OperatorType) -> Result<Operation> {
     })
 }
 
-fn parse_field_constant(value: &str) -> Result<U256> {
+fn parse_field_constant<F: WitnessField>(value: &str) -> Result<U256> {
     if let Some(value) = value.strip_prefix('-') {
         let magnitude = value
             .parse::<U256>()
             .wrap_err_with(|| format!("invalid Circom field constant -{value}"))?
-            % M;
-        Ok((M - magnitude) % M)
+            % F::M;
+        Ok((F::M - magnitude) % F::M)
     } else {
         Ok(value
             .parse::<U256>()
             .wrap_err_with(|| format!("invalid Circom field constant {value}"))?
-            % M)
+            % F::M)
     }
 }
 
-fn compile_circuit(
+fn compile_circuit<F: WitnessField>(
     circuit_path: &Path,
     library_paths: &[PathBuf],
     use_o1: bool,
 ) -> Result<Circuit> {
-    let prime = M
+    let prime = F::M
         .to_string()
         .parse::<circom_compiler::num_bigint::BigInt>()
         .map_err(|error| eyre!("failed to construct Circom prime: {error}"))?;
@@ -1360,7 +1399,7 @@ fn compile_circuit(
             flag_verbose: false,
             flag_old_heuristics: false,
             inspect_constraints: false,
-            prime: "bn128".to_owned(),
+            prime: F::PRIME_NAME.to_owned(),
         },
     )
     .map_err(|()| eyre!("Circom constraint generation failed"))?;
@@ -1416,15 +1455,46 @@ pub fn generate_witness_graph_from_file_with_optimization(
     )
 }
 
-/// Compile a Circom circuit with explicit optimization and artifact-compression options.
+/// Compile a Circom circuit with explicit prime, optimization, and artifact-compression options.
 pub fn generate_witness_graph_from_file_with_options(
     circuit_path: impl AsRef<Path>,
     library_paths: &[PathBuf],
     options: GraphBuildOptions,
 ) -> Result<Vec<u8>> {
-    validate_graph_compression_level(options.compression_level)?;
     let circuit_path = circuit_path.as_ref();
-    let circuit = compile_circuit(circuit_path, library_paths, options.use_o1)?;
+    match options.prime {
+        #[cfg(feature = "bn254")]
+        CircomPrime::Bn128 => {
+            generate::<circom_witness_rs::fields::Bn254>(circuit_path, library_paths, options)
+        }
+        #[cfg(not(feature = "bn254"))]
+        CircomPrime::Bn128 => {
+            bail!(
+                "building bn128 graphs requires the `bn254` feature; for BLS12-381 graphs pass \
+                 `--prime bls12381` (or set `CIRCOM_PRIME` / `GraphBuildOptions::prime`)"
+            )
+        }
+        #[cfg(feature = "bls12-381")]
+        CircomPrime::Bls12381 => {
+            generate::<circom_witness_rs::fields::Bls12_381>(circuit_path, library_paths, options)
+        }
+        #[cfg(not(feature = "bls12-381"))]
+        CircomPrime::Bls12381 => {
+            bail!(
+                "building bls12381 graphs requires the `bls12-381` feature; for BN254 graphs pass \
+                 `--prime bn128` (or set `CIRCOM_PRIME` / `GraphBuildOptions::prime`)"
+            )
+        }
+    }
+}
+
+fn generate<F: WitnessField>(
+    circuit_path: &Path,
+    library_paths: &[PathBuf],
+    options: GraphBuildOptions,
+) -> Result<Vec<u8>> {
+    validate_graph_compression_level(options.compression_level)?;
+    let circuit = compile_circuit::<F>(circuit_path, library_paths, options.use_o1)?;
     let input_map = circuit
         .c_producer
         .main_input_list
@@ -1437,7 +1507,7 @@ pub fn generate_witness_graph_from_file_with_options(
         .collect::<Vec<_>>();
 
     let started = std::time::Instant::now();
-    let (mut nodes, mut signals, runtime_functions) = Interpreter::new(&circuit)?.build()?;
+    let (mut nodes, mut signals, runtime_functions) = Interpreter::<F>::new(&circuit)?.build()?;
     eprintln!("Symbolic execution took: {:?}", started.elapsed());
     eprintln!("Graph with {} nodes", nodes.len());
     graph::optimize(&mut nodes, &mut signals);
@@ -1464,6 +1534,11 @@ pub fn generate_witness_graph() -> Result<Vec<u8>> {
         .into_iter()
         .collect::<Vec<_>>();
     let use_o1 = env::var_os("CIRCOM_OPTIMIZATION").is_some_and(|value| value == "O1");
+    let prime = env::var("CIRCOM_PRIME")
+        .ok()
+        .map(|value| value.parse())
+        .transpose()?
+        .unwrap_or_default();
     let compression_level = env::var("CIRCOM_GRAPH_COMPRESSION_LEVEL")
         .ok()
         .map(|value| {
@@ -1478,6 +1553,7 @@ pub fn generate_witness_graph() -> Result<Vec<u8>> {
         &library_paths,
         GraphBuildOptions {
             use_o1,
+            prime,
             compression_level,
         },
     )

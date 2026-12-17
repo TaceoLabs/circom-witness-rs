@@ -20,22 +20,50 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
 
       - name: Check code formatting
         run: cargo fmt --all -- --check
 
-      - name: Run clippy
+      - name: Run clippy (BLS12-381, default)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run clippy (BN254 only)
+        run: cargo clippy --workspace --all-targets --no-default-features --features bn254 -- -D warnings
+
+      - name: Run clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: Build
+      - name: Build (BLS12-381, default)
         run: cargo build --workspace
+
+      - name: Build (BN254 only)
+        run: cargo build --workspace --no-default-features --features bn254
+
+      - name: Build (BN254 and BLS12-381)
+        run: cargo build --workspace --features bn254
+
+      - name: Default builds do not depend on ark-bn254
+        run: |
+          if cargo tree --workspace -e normal | grep ark-bn254; then
+            echo "ark-bn254 is in the default dependency tree" >&2
+            exit 1
+          fi
+
+      - name: Unit tests (BLS12-381, default)
+        run: cargo test --workspace
+
+      - name: Unit tests (BN254 only)
+        run: cargo test --workspace --no-default-features --features bn254
+
+      - name: Unit tests (BN254 and BLS12-381)
+        run: cargo test --workspace --features bn254
 
       - name: Install Circom 2.2.2
         run: |
@@ -44,22 +72,32 @@ jobs:
             --output "$RUNNER_TEMP/circom"
           chmod +x "$RUNNER_TEMP/circom"
 
+      - name: Compare field-width-sensitive WASM and Rust witnesses (BN254 and BLS12-381)
+        env:
+          CIRCOM: ${{ runner.temp }}/circom
+        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-field --test field_witness
+
+      - name: Compare field-width-sensitive WASM and Rust witnesses (BLS12-381, default)
+        env:
+          CIRCOM: ${{ runner.temp }}/circom
+        run: cargo test -p circom-witness-graph-builder --release --features test-field --test field_witness
+
       - name: Compare circomlib WASM and Rust witnesses
         env:
           CIRCOM: ${{ runner.temp }}/circom
-        run: cargo test -p circom-witness-graph-builder --release --features test-circomlib --test circomlib_witness
+        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-circomlib --test circomlib_witness
 
       - name: Compare Semaphore WASM, latest, and v0.3 graph witnesses
         env:
           CIRCOM: ${{ runner.temp }}/circom
-        run: cargo test -p circom-witness-graph-builder --release --features test-semaphore --test semaphore_witness
+        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-semaphore --test semaphore_witness
 
       - name: Compare World ID nullifier WASM and Rust witnesses
         env:
           CIRCOM: ${{ runner.temp }}/circom
-        run: cargo test -p circom-witness-graph-builder --release --features test-world-id --test world_id_witness
+        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-world-id --test world_id_witness
 
       - name: Compare World ID query WASM and Rust witnesses
         env:
           CIRCOM: ${{ runner.temp }}/circom
-        run: cargo test -p circom-witness-graph-builder --release --features test-world-id-query --test world_id_query_witness
+        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-world-id-query --test world_id_query_witness
