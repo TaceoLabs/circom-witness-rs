@@ -5,7 +5,10 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -34,14 +37,19 @@ main().catch((error) => {
 
 pub struct TempDir(PathBuf);
 
+/// Tests in one binary run in parallel and can create directories for the same circuit within one
+/// clock tick, so the timestamp alone does not make names unique.
+static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
+
 impl TempDir {
     pub fn new(circuit_name: &str) -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let sequence = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!(
-            "circom-witness-rs-{circuit_name}-{}-{nonce}",
+            "circom-witness-rs-{circuit_name}-{}-{nonce}-{sequence}",
             std::process::id()
         ));
         fs::create_dir(&path).unwrap();

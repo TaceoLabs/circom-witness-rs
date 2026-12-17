@@ -47,15 +47,10 @@ Graphs, nodes, and callbacks are generic over a `WitnessField` (`Graph<F>`, `Nod
 | `bn254`     | BN254 (Circom's `bn128`)           | no      |
 
 At least one must be enabled. Features are additive: one build can use both fields. The default
-build does not depend on `ark-bn254`. For BN254:
-
-```toml
-circom-witness-rs = { version = "...", features = ["bn254"] }                          # both fields
-circom-witness-rs = { version = "...", default-features = false, features = ["bn254"] } # BN254 only
-```
+build does not depend on `ark-bn254`.
 
 ```shell
-cargo run --release -p circom-witness-graph-builder --features bn254 -- --prime bn128 circuit.circom graph.bin
+cargo run --release -p circom-witness-graph-builder -- --prime bls12381 circuit.circom graph.bin
 ```
 
 ```rust
@@ -63,6 +58,13 @@ use circom_witness_rs::{calculate_witness, fields::Bls12_381, init_graph_for};
 
 let graph = init_graph_for::<Bls12_381>(BYTES).unwrap();
 let witness = calculate_witness(inputs, &graph, None).unwrap();
+```
+
+For BN254, enable `bn254` and build with `--prime bn128`:
+
+```toml
+circom-witness-rs = { version = "...", features = ["bn254"] }                          # both fields
+circom-witness-rs = { version = "...", default-features = false, features = ["bn254"] } # BN254 only
 ```
 
 `init_graph_for::<F>` loads graphs for any enabled field; `init_graph` is shorthand for

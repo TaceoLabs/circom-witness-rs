@@ -1469,7 +1469,10 @@ pub fn generate_witness_graph_from_file_with_options(
         }
         #[cfg(not(feature = "bn254"))]
         CircomPrime::Bn128 => {
-            bail!("building bn128 graphs requires the `bn254` feature")
+            bail!(
+                "building bn128 graphs requires the `bn254` feature; for BLS12-381 graphs pass \
+                 `--prime bls12381` (or set `CIRCOM_PRIME` / `GraphBuildOptions::prime`)"
+            )
         }
         #[cfg(feature = "bls12-381")]
         CircomPrime::Bls12381 => {
@@ -1477,7 +1480,10 @@ pub fn generate_witness_graph_from_file_with_options(
         }
         #[cfg(not(feature = "bls12-381"))]
         CircomPrime::Bls12381 => {
-            bail!("building bls12381 graphs requires the `bls12-381` feature")
+            bail!(
+                "building bls12381 graphs requires the `bls12-381` feature; for BN254 graphs pass \
+                 `--prime bn128` (or set `CIRCOM_PRIME` / `GraphBuildOptions::prime`)"
+            )
         }
     }
 }
