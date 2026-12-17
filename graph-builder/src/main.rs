@@ -22,21 +22,15 @@ struct Cli {
     library_paths: Vec<PathBuf>,
 }
 
-/// Parses the arguments after the program name. `circom_prime` is the `CIRCOM_PRIME` value;
-/// `--prime` overrides it.
+/// Parses the arguments after the program name. `circom_prime` is the `CIRCOM_PRIME` value, read
+/// only when `--prime` is absent.
 fn parse_cli(
     arguments: impl IntoIterator<Item = OsString>,
     circom_prime: Option<OsString>,
 ) -> eyre::Result<Option<Cli>> {
     let mut arguments = arguments.into_iter().peekable();
     let mut options = GraphBuildOptions::default();
-    if let Some(prime) = circom_prime {
-        options.prime = prime
-            .to_str()
-            .ok_or_else(|| eyre!("CIRCOM_PRIME is not valid UTF-8"))?
-            .parse()
-            .wrap_err("invalid CIRCOM_PRIME")?;
-    }
+    let mut prime_flag = None;
     while let Some(argument) = arguments.peek().and_then(|argument| argument.to_str()) {
         match argument {
             "--O1" => {
@@ -49,12 +43,13 @@ fn parse_cli(
             }
             "--prime" => {
                 arguments.next();
-                options.prime = arguments
+                prime_flag = arguments
                     .next()
                     .ok_or_else(|| eyre!("--prime requires a Circom prime name"))?
                     .to_str()
                     .ok_or_else(|| eyre!("prime name is not valid UTF-8"))?
-                    .parse()?;
+                    .parse()
+                    .map(Some)?;
             }
             "--compression-level" => {
                 arguments.next();
@@ -72,6 +67,15 @@ fn parse_cli(
             _ => break,
         }
     }
+    options.prime = match (prime_flag, circom_prime) {
+        (Some(prime), _) => prime,
+        (None, Some(prime)) => prime
+            .to_str()
+            .ok_or_else(|| eyre!("CIRCOM_PRIME is not valid UTF-8"))?
+            .parse()
+            .wrap_err("invalid CIRCOM_PRIME")?,
+        (None, None) => options.prime,
+    };
     let circuit = arguments
         .next()
         .map(PathBuf::from)
@@ -150,5 +154,18 @@ mod tests {
             format!("{error:#}").contains("invalid CIRCOM_PRIME"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn circom_prime_is_ignored_when_unused() {
+        assert_eq!(
+            prime(Some("goldilocks"), &["--prime", "bn128"]).unwrap(),
+            CircomPrime::Bn128
+        );
+        let help = parse_cli(
+            [OsString::from("--help")],
+            Some(OsString::from("goldilocks")),
+        );
+        assert!(help.unwrap().is_none());
     }
 }
