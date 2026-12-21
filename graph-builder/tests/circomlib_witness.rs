@@ -4,7 +4,9 @@ mod common;
 
 use std::path::Path;
 
-use circom_witness_graph_builder::generate_witness_graph_from_file;
+use circom_witness_graph_builder::{
+    generate_witness_graph_from_file_with_options, CircomPrime, GraphBuildOptions,
+};
 use circom_witness_rs::{calculate_witness, init_graph};
 
 use common::{assert_witnesses_equal, circom_inputs, wasm_witnesses};
@@ -82,6 +84,12 @@ const FIXTURES: &[Fixture] = &[
     },
 ];
 
+const BN254: GraphBuildOptions = GraphBuildOptions {
+    prime: CircomPrime::Bn128,
+    use_o1: false,
+    compression_level: circom_witness_graph_builder::DEFAULT_GRAPH_COMPRESSION_LEVEL,
+};
+
 #[test]
 fn upstream_circomlib_wasm_and_rust_witnesses_are_identical() {
     let circomlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/circomlib");
@@ -95,7 +103,8 @@ fn upstream_circomlib_wasm_and_rust_witnesses_are_identical() {
         let circuit = circuits.join(fixture.circuit);
         let wasm_witnesses = wasm_witnesses(&circuit, fixture.name, fixture.inputs, &[]);
 
-        let graph_bytes = generate_witness_graph_from_file(&circuit, &[]).unwrap();
+        let graph_bytes =
+            generate_witness_graph_from_file_with_options(&circuit, &[], BN254).unwrap();
         let graph = init_graph(&graph_bytes).unwrap();
 
         for (&input, wasm_witness) in fixture.inputs.iter().zip(&wasm_witnesses) {

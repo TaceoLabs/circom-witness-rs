@@ -5,13 +5,15 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ark_bn254::Fr;
-use ark_ff::{AdditiveGroup as _, Field as _, LegendreSymbol};
-use circom_witness_rs::BlackBoxFunction;
+use ark_ff::LegendreSymbol;
+use circom_witness_rs::{BlackBoxFunction, WitnessField};
 use ruint::aliases::U256;
 use serde_json::Value;
 
@@ -33,23 +35,28 @@ main().catch((error) => {
 });
 "#;
 
-struct TempDir(PathBuf);
+pub struct TempDir(PathBuf);
+
+/// Tests in one binary run in parallel and can create directories for the same circuit within one
+/// clock tick, so the timestamp alone does not make names unique.
+static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
 
 impl TempDir {
-    fn new(circuit_name: &str) -> Self {
+    pub fn new(circuit_name: &str) -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let sequence = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!(
-            "circom-witness-rs-{circuit_name}-{}-{nonce}",
+            "circom-witness-rs-{circuit_name}-{}-{nonce}-{sequence}",
             std::process::id()
         ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
 
-    fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -122,6 +129,18 @@ pub fn wasm_witnesses(
     input_jsons: &[&str],
     library_paths: &[&Path],
 ) -> Vec<Vec<U256>> {
+    wasm_witnesses_for_prime("bn128", circuit, circuit_name, input_jsons, library_paths)
+}
+
+/// [`wasm_witnesses`] for a circuit compiled with `circom --prime <prime>`.
+#[allow(dead_code)]
+pub fn wasm_witnesses_for_prime(
+    prime: &str,
+    circuit: &Path,
+    circuit_name: &str,
+    input_jsons: &[&str],
+    library_paths: &[&Path],
+) -> Vec<Vec<U256>> {
     let temp = TempDir::new(circuit_name);
     let circom = env::var_os("CIRCOM").unwrap_or_else(|| "circom".into());
     let mut compile = Command::new(circom);
@@ -129,6 +148,8 @@ pub fn wasm_witnesses(
         .arg(circuit)
         .arg("--wasm")
         .arg("--O2")
+        .arg("--prime")
+        .arg(prime)
         .arg("--output")
         .arg(temp.path());
     for library_path in library_paths {
@@ -157,6 +178,7 @@ pub fn wasm_witnesses(
         .collect()
 }
 
+#[allow(dead_code)]
 pub fn assert_witnesses_equal(rust_witness: &[U256], wasm_witness: &[U256]) {
     assert_eq!(rust_witness.len(), wasm_witness.len());
     for (index, (rust, wasm)) in rust_witness.iter().zip(wasm_witness).enumerate() {
@@ -166,8 +188,8 @@ pub fn assert_witnesses_equal(rust_witness: &[U256], wasm_witness: &[U256]) {
 
 // Each integration-test target compiles this shared module independently.
 #[allow(dead_code)]
-pub fn world_id_black_box_functions() -> HashMap<String, BlackBoxFunction> {
-    let mut functions = HashMap::<String, BlackBoxFunction>::new();
+pub fn world_id_black_box_functions<Fr: WitnessField>() -> HashMap<String, BlackBoxFunction<Fr>> {
+    let mut functions = HashMap::<String, BlackBoxFunction<Fr>>::new();
 
     functions.insert(
         "bbf_inv".to_owned(),

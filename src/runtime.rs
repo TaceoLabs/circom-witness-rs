@@ -1,7 +1,7 @@
 //! Portable interpreter for the small parts of Circom witness code that cannot be represented by
 //! a static arithmetic graph (input-dependent branches, loops, or array indexes).
 
-use ark_bn254::Fr;
+use crate::WitnessField;
 use eyre::{bail, eyre, Context as _};
 use ruint::aliases::U256;
 use serde::{Deserialize, Serialize};
@@ -71,12 +71,12 @@ pub enum RuntimeOperation {
     MulAddress,
 }
 
-enum Value {
+enum Value<F> {
     Address(usize),
-    Fields(Vec<Fr>),
+    Fields(Vec<F>),
 }
 
-impl Value {
+impl<F> Value<F> {
     fn address(self) -> eyre::Result<usize> {
         match self {
             Self::Address(value) => Ok(value),
@@ -84,7 +84,7 @@ impl Value {
         }
     }
 
-    fn fields(self) -> eyre::Result<Vec<Fr>> {
+    fn fields(self) -> eyre::Result<Vec<F>> {
         match self {
             Self::Fields(values) => Ok(values),
             Self::Address(_) => bail!("runtime Circom expression is not a field value"),
@@ -92,20 +92,20 @@ impl Value {
     }
 }
 
-enum Flow {
+enum Flow<F> {
     Continue,
-    Return(Vec<Fr>),
+    Return(Vec<F>),
 }
 
-struct Interpreter<'a> {
+struct Interpreter<'a, F: WitnessField> {
     functions: &'a [RuntimeFunction],
-    native_functions: &'a [NativeRuntimeFunction],
+    native_functions: &'a [NativeRuntimeFunction<F>],
     native_bindings: &'a [Vec<usize>],
     profile: Option<&'a mut ProfileCollector>,
     steps_left: usize,
 }
 
-impl<'a> Interpreter<'a> {
+impl<'a, F: WitnessField> Interpreter<'a, F> {
     fn step(&mut self) -> eyre::Result<()> {
         self.steps_left = self
             .steps_left
@@ -117,11 +117,11 @@ impl<'a> Interpreter<'a> {
     fn call(
         &mut self,
         function_id: usize,
-        arguments: &[Fr],
+        arguments: &[F],
         argument_sizes: &[usize],
         arena_size: usize,
         result_size: usize,
-    ) -> eyre::Result<Vec<Fr>> {
+    ) -> eyre::Result<Vec<F>> {
         if self.profile.is_none() {
             return self.call_inner(
                 function_id,
@@ -156,12 +156,12 @@ impl<'a> Interpreter<'a> {
     fn call_inner(
         &mut self,
         function_id: usize,
-        arguments: &[Fr],
+        arguments: &[F],
         argument_sizes: &[usize],
         arena_size: usize,
         result_size: usize,
-    ) -> eyre::Result<Vec<Fr>> {
-        let mut outputs = vec![Fr::from(0_u64); result_size];
+    ) -> eyre::Result<Vec<F>> {
+        let mut outputs = vec![F::from(0_u64); result_size];
         self.call_inner_into(
             function_id,
             arguments,
@@ -175,10 +175,10 @@ impl<'a> Interpreter<'a> {
     fn call_into(
         &mut self,
         function_id: usize,
-        arguments: &[Fr],
+        arguments: &[F],
         argument_sizes: &[usize],
         arena_size: usize,
-        outputs: &mut [Fr],
+        outputs: &mut [F],
     ) -> eyre::Result<()> {
         if self.profile.is_none() {
             return self.call_inner_into(
@@ -209,10 +209,10 @@ impl<'a> Interpreter<'a> {
     fn call_inner_into(
         &mut self,
         function_id: usize,
-        arguments: &[Fr],
+        arguments: &[F],
         argument_sizes: &[usize],
         arena_size: usize,
-        outputs: &mut [Fr],
+        outputs: &mut [F],
     ) -> eyre::Result<()> {
         let result_size = outputs.len();
         let function = self
@@ -243,7 +243,7 @@ impl<'a> Interpreter<'a> {
             .unwrap_or_default();
         for &native in native_bindings {
             let native = &self.native_functions[native];
-            outputs.fill(Fr::from(0_u64));
+            outputs.fill(F::from(0_u64));
             let profile_token = self.profile.as_deref_mut().map(|profile| {
                 profile.enter(ProfileFrame::native_runtime_handler(format!(
                     "native_runtime:{}",
@@ -261,7 +261,7 @@ impl<'a> Interpreter<'a> {
                 NativeRuntimeOutcome::Fallback => {}
             }
         }
-        let mut variables = vec![Fr::from(0_u64); arena_size.max(function.variable_count)];
+        let mut variables = vec![F::from(0_u64); arena_size.max(function.variable_count)];
         if arguments.len() > variables.len() {
             bail!(
                 "arguments for runtime Circom function {} exceed its variable arena",
@@ -275,7 +275,7 @@ impl<'a> Interpreter<'a> {
                 // functions. Some real-world circuits intentionally assign a
                 // shorter returned array to a wider destination; the generated
                 // WASM copies the zero-initialized tail in that case.
-                outputs.fill(Fr::from(0_u64));
+                outputs.fill(F::from(0_u64));
                 let copied = values.len().min(result_size);
                 outputs[..copied].copy_from_slice(&values[..copied]);
                 Ok(())
@@ -287,8 +287,8 @@ impl<'a> Interpreter<'a> {
     fn execute_list(
         &mut self,
         statements: &[RuntimeStatement],
-        variables: &mut [Fr],
-    ) -> eyre::Result<Flow> {
+        variables: &mut [F],
+    ) -> eyre::Result<Flow<F>> {
         for statement in statements {
             self.step()?;
             match statement {
@@ -321,7 +321,7 @@ impl<'a> Interpreter<'a> {
                     let condition = self.evaluate(condition, variables)?.fields()?;
                     let branch = if condition
                         .first()
-                        .is_some_and(|value| *value != Fr::from(0_u64))
+                        .is_some_and(|value| *value != F::from(0_u64))
                     {
                         if_branch
                     } else {
@@ -335,7 +335,7 @@ impl<'a> Interpreter<'a> {
                     let condition = self.evaluate(condition, variables)?.fields()?;
                     if condition
                         .first()
-                        .is_none_or(|value| *value == Fr::from(0_u64))
+                        .is_none_or(|value| *value == F::from(0_u64))
                     {
                         break;
                     }
@@ -356,11 +356,11 @@ impl<'a> Interpreter<'a> {
     fn evaluate(
         &mut self,
         expression: &RuntimeExpression,
-        variables: &[Fr],
-    ) -> eyre::Result<Value> {
+        variables: &[F],
+    ) -> eyre::Result<Value<F>> {
         self.step()?;
         Ok(match expression {
-            RuntimeExpression::Field(value) => Value::Fields(vec![Fr::new((*value).into())]),
+            RuntimeExpression::Field(value) => Value::Fields(vec![F::from_canonical(*value)]),
             RuntimeExpression::Address(value) => Value::Address(*value),
             RuntimeExpression::Load { offset, size } => {
                 let offset = self.evaluate(offset, variables)?.address()?;
@@ -409,7 +409,7 @@ impl<'a> Interpreter<'a> {
                         if left.len() < *size || right.len() < *size || *size == 0 {
                             bail!("invalid runtime Circom multi-value equality");
                         }
-                        Value::Fields(vec![Fr::from(left[..*size] == right[..*size])])
+                        Value::Fields(vec![F::from(left[..*size] == right[..*size])])
                     }
                     RuntimeOperation::Field(operation) => {
                         let mut values = values.into_iter();
@@ -457,21 +457,21 @@ impl<'a> Interpreter<'a> {
     }
 }
 
-pub(crate) struct RuntimeInvocation<'a> {
+pub(crate) struct RuntimeInvocation<'a, F> {
     pub(crate) function: usize,
-    pub(crate) arguments: &'a [Fr],
+    pub(crate) arguments: &'a [F],
     pub(crate) argument_sizes: &'a [usize],
     pub(crate) arena_size: usize,
     pub(crate) result_size: usize,
 }
 
-pub(crate) fn evaluate(
+pub(crate) fn evaluate<F: WitnessField>(
     functions: &[RuntimeFunction],
-    native_functions: &[NativeRuntimeFunction],
+    native_functions: &[NativeRuntimeFunction<F>],
     native_bindings: &[Vec<usize>],
     profile: Option<&mut ProfileCollector>,
-    invocation: RuntimeInvocation<'_>,
-) -> eyre::Result<Vec<Fr>> {
+    invocation: RuntimeInvocation<'_, F>,
+) -> eyre::Result<Vec<F>> {
     Interpreter {
         functions,
         native_functions,
@@ -488,13 +488,13 @@ pub(crate) fn evaluate(
     )
 }
 
-pub(crate) fn evaluate_into(
+pub(crate) fn evaluate_into<F: WitnessField>(
     functions: &[RuntimeFunction],
-    native_functions: &[NativeRuntimeFunction],
+    native_functions: &[NativeRuntimeFunction<F>],
     native_bindings: &[Vec<usize>],
     profile: Option<&mut ProfileCollector>,
-    invocation: RuntimeInvocation<'_>,
-    outputs: &mut [Fr],
+    invocation: RuntimeInvocation<'_, F>,
+    outputs: &mut [F],
 ) -> eyre::Result<()> {
     if outputs.len() != invocation.result_size {
         bail!("runtime Circom output buffer has the wrong size");
@@ -518,6 +518,7 @@ pub(crate) fn evaluate_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    type Fr = crate::field::TestField;
 
     fn load(offset: usize) -> RuntimeExpression {
         RuntimeExpression::Load {

@@ -9,7 +9,7 @@ use eyre::{bail, Context as _};
 use ruint::aliases::U256;
 use serde::{Deserialize, Serialize};
 
-use crate::{BlackBoxFunction, Graph};
+use crate::{BlackBoxFunction, Graph, WitnessField};
 
 /// Controls steady-state benchmarking and instrumented trace collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -419,11 +419,11 @@ impl ProfileCollector {
         costs
     }
 
-    fn finish(
+    fn finish<F: WitnessField>(
         self,
         benchmark: BenchmarkSummary,
         config: ProfileConfig,
-        program: &crate::program::Program,
+        program: &crate::program::Program<F>,
         witness_elements: usize,
         instruction_mix: Vec<InstructionCount>,
     ) -> ProfileReport {
@@ -564,10 +564,10 @@ fn benchmark_summary(config: ProfileConfig, mut samples: Vec<u64>) -> BenchmarkS
 ///
 /// The same stateful evaluator is reused for warmup, benchmark, and trace iterations. This measures
 /// the normal steady-state API and excludes graph loading and callback binding.
-pub fn profile_graph(
-    graph: &Graph,
+pub fn profile_graph<F: WitnessField>(
+    graph: &Graph<F>,
     inputs: &[U256],
-    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction>>,
+    bbfs: Option<&std::collections::HashMap<String, BlackBoxFunction<F>>>,
     config: ProfileConfig,
 ) -> eyre::Result<ProfileReport> {
     if config.benchmark_iterations == 0 {
@@ -631,11 +631,12 @@ mod tests {
     use super::*;
     use crate::{
         graph::{Node, Operation},
-        init_graph,
+        init_graph_for,
         runtime::{RuntimeExpression, RuntimeFunction, RuntimeStatement},
         serialize_graph_with_runtime,
     };
     use serde_json::Value;
+    type Fr = crate::field::TestField;
 
     fn load(offset: usize) -> RuntimeExpression {
         RuntimeExpression::Load {
@@ -644,7 +645,7 @@ mod tests {
         }
     }
 
-    fn nested_runtime_graph() -> Graph {
+    fn nested_runtime_graph() -> Graph<Fr> {
         let functions = vec![
             RuntimeFunction {
                 name: "inner_3".to_owned(),
@@ -668,7 +669,7 @@ mod tests {
                 }],
             },
         ];
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::RuntimeCall {
                 function: 1,
@@ -680,8 +681,10 @@ mod tests {
                 parameters: vec![0],
             },
         ];
-        init_graph(&serialize_graph_with_runtime(nodes, vec![1], Vec::new(), functions).unwrap())
-            .unwrap()
+        init_graph_for::<Fr>(
+            &serialize_graph_with_runtime(nodes, vec![1], Vec::new(), functions).unwrap(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -730,7 +733,7 @@ mod tests {
 
     #[test]
     fn profile_report_maps_repeated_shapes_to_public_graph_nodes() {
-        let nodes = vec![
+        let nodes: Vec<Node<Fr>> = vec![
             Node::Input(0),
             Node::Input(1),
             Node::Input(2),
@@ -742,7 +745,8 @@ mod tests {
             Node::Op(Operation::Add, 7, 0),
         ];
         let graph =
-            init_graph(&crate::serialize_graph(nodes, vec![5, 8], Vec::new()).unwrap()).unwrap();
+            init_graph_for::<Fr>(&crate::serialize_graph(nodes, vec![5, 8], Vec::new()).unwrap())
+                .unwrap();
         let report = profile_graph(
             &graph,
             &[U256::from(3_u64), U256::from(5_u64), U256::from(1_u64)],

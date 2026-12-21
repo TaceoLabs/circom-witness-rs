@@ -24,3 +24,12 @@ cargo run --release -p circom-witness-graph-builder -- \
 
 Library callers can make the same choice with
 `generate_witness_graph_from_file_with_options` and `GraphBuildOptions`.
+
+`--prime bls12381|bn128` selects the field. Without it, `CIRCOM_PRIME` is used if set, otherwise
+`bls12381`, unlike Circom itself. The `bls12-381` (default) and `bn254` features select which fields the builder
+supports and forward to `circom-witness-rs`; at least one must be enabled. Requesting a prime whose
+feature is not enabled fails with an error naming the feature. To build BN254 graphs:
+
+```shell
+cargo run --release -p circom-witness-graph-builder --features bn254 -- --prime bn128 circuit.circom graph.bin
+```

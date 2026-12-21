@@ -3,20 +3,21 @@
 //! Run with a Semaphore graph built by `circom-witness-graph-builder`:
 //!
 //! ```text
-//! cargo run --release --example semaphore -- semaphore.bin --record-fuzz-corpus corpus.json
-//! cargo run --release --example semaphore -- semaphore.bin --fuzz-corpus corpus.json
+//! cargo run --release --features bn254 --example semaphore -- semaphore.bin --record-fuzz-corpus corpus.json
+//! cargo run --release --features bn254 --example semaphore -- semaphore.bin --fuzz-corpus corpus.json
 //! ```
 
 use std::{collections::BTreeMap, env, fs};
 
 use circom_witness_rs::{
     custom::{record_fuzz_corpus, verify_fuzz_corpus, FuzzConfig, FuzzCorpus, NativeSubgraph},
+    fields::Bn254 as Fr,
     graph::{Node, Operation},
     init_graph, Graph,
 };
 use eyre::{bail, Context as _};
 
-fn mux_boundaries(nodes: &[Node], output: usize) -> Option<[usize; 3]> {
+fn mux_boundaries(nodes: &[Node<Fr>], output: usize) -> Option<[usize; 3]> {
     let Node::Op(Operation::Add, left, right) = nodes[output] else {
         return None;
     };
@@ -39,7 +40,7 @@ fn mux_boundaries(nodes: &[Node], output: usize) -> Option<[usize; 3]> {
     None
 }
 
-fn semaphore_mux_replacements(graph: &Graph) -> Vec<NativeSubgraph> {
+fn semaphore_mux_replacements(graph: &Graph<Fr>) -> Vec<NativeSubgraph<Fr>> {
     let nodes = graph.nodes();
     let outputs = (0..nodes.len())
         .filter_map(|output| mux_boundaries(nodes, output).map(|boundary| (boundary, output)))

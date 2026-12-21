@@ -4,10 +4,18 @@ mod common;
 
 use std::path::PathBuf;
 
-use circom_witness_graph_builder::generate_witness_graph_from_file;
+use circom_witness_graph_builder::{
+    generate_witness_graph_from_file_with_options, CircomPrime, GraphBuildOptions,
+};
 use circom_witness_rs::{calculate_witness, init_graph};
 
 use common::{assert_witnesses_equal, circom_inputs, wasm_witness};
+
+const BN254: GraphBuildOptions = GraphBuildOptions {
+    prime: CircomPrime::Bn128,
+    use_o1: false,
+    compression_level: circom_witness_graph_builder::DEFAULT_GRAPH_COMPRESSION_LEVEL,
+};
 
 const INPUT_JSON: &str = r#"
 {
@@ -59,7 +67,7 @@ fn semaphore_wasm_latest_and_v0_3_graph_witnesses_are_identical() {
     let legacy_witness = calculate_witness(circom_inputs(INPUT_JSON), &legacy_graph, None).unwrap();
     assert_witnesses_equal(&legacy_witness, &wasm_witness);
 
-    let graph_bytes = generate_witness_graph_from_file(&circuit, &[]).unwrap();
+    let graph_bytes = generate_witness_graph_from_file_with_options(&circuit, &[], BN254).unwrap();
     let graph = init_graph(&graph_bytes).unwrap();
     let rust_witness = calculate_witness(circom_inputs(INPUT_JSON), &graph, None).unwrap();
 
