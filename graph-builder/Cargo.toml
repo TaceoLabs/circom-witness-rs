@@ -29,16 +29,17 @@ default = ["bls12-381"]
 # Field features forward to circom-witness-rs; at least one must be enabled.
 bn254 = ["circom-witness-rs/bn254"]
 bls12-381 = ["circom-witness-rs/bls12-381"]
-test-circomlib = []
+# The circomlib, Semaphore, and World ID suites are BN254 circuits.
+test-circomlib = ["bn254"]
 test-field = []
-test-semaphore = []
-test-world-id = []
-test-world-id-query = []
+test-semaphore = ["bn254"]
+test-world-id = ["bn254"]
+test-world-id-query = ["bn254"]
 
 [[test]]
 name = "circomlib_witness"
 path = "tests/circomlib_witness.rs"
-required-features = ["bn254", "test-circomlib"]
+required-features = ["test-circomlib"]
 
 [[test]]
 name = "field_witness"
@@ -48,14 +49,14 @@ required-features = ["test-field"]
 [[test]]
 name = "semaphore_witness"
 path = "tests/semaphore_witness.rs"
-required-features = ["bn254", "test-semaphore"]
+required-features = ["test-semaphore"]
 
 [[test]]
 name = "world_id_witness"
 path = "tests/world_id_witness.rs"
-required-features = ["bn254", "test-world-id"]
+required-features = ["test-world-id"]
 
 [[test]]
 name = "world_id_query_witness"
 path = "tests/world_id_query_witness.rs"
-required-features = ["bn254", "test-world-id-query"]
+required-features = ["test-world-id-query"]

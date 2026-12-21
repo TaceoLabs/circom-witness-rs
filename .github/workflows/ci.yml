@@ -85,19 +85,19 @@ jobs:
       - name: Compare circomlib WASM and Rust witnesses
         env:
           CIRCOM: ${{ runner.temp }}/circom
-        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-circomlib --test circomlib_witness
+        run: cargo test -p circom-witness-graph-builder --release --features test-circomlib --test circomlib_witness
 
       - name: Compare Semaphore WASM, latest, and v0.3 graph witnesses
         env:
           CIRCOM: ${{ runner.temp }}/circom
-        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-semaphore --test semaphore_witness
+        run: cargo test -p circom-witness-graph-builder --release --features test-semaphore --test semaphore_witness
 
       - name: Compare World ID nullifier WASM and Rust witnesses
         env:
           CIRCOM: ${{ runner.temp }}/circom
-        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-world-id --test world_id_witness
+        run: cargo test -p circom-witness-graph-builder --release --features test-world-id --test world_id_witness
 
       - name: Compare World ID query WASM and Rust witnesses
         env:
           CIRCOM: ${{ runner.temp }}/circom
-        run: cargo test -p circom-witness-graph-builder --release --features bn254,test-world-id-query --test world_id_query_witness
+        run: cargo test -p circom-witness-graph-builder --release --features test-world-id-query --test world_id_query_witness

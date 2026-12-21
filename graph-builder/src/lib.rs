@@ -1534,11 +1534,11 @@ pub fn generate_witness_graph() -> Result<Vec<u8>> {
         .into_iter()
         .collect::<Vec<_>>();
     let use_o1 = env::var_os("CIRCOM_OPTIMIZATION").is_some_and(|value| value == "O1");
-    let prime = env::var("CIRCOM_PRIME")
-        .ok()
-        .map(|value| value.parse())
-        .transpose()?
-        .unwrap_or_default();
+    let prime = match env::var("CIRCOM_PRIME") {
+        Ok(value) => value.parse().wrap_err("invalid CIRCOM_PRIME")?,
+        Err(env::VarError::NotPresent) => CircomPrime::default(),
+        Err(env::VarError::NotUnicode(_)) => bail!("CIRCOM_PRIME is not valid UTF-8"),
+    };
     let compression_level = env::var("CIRCOM_GRAPH_COMPRESSION_LEVEL")
         .ok()
         .map(|value| {
